@@ -1,0 +1,222 @@
+# インフラストラクチャとIaC
+
+この文書ではシステムのインフラストラクチャとそれを構築する IaC について説明する。
+
+## アーキテクチャ
+
+- Vultr のVPS上に構築する
+- OS には Flatcar Container Linux を使用する
+- 検証環境では1台、本番環境では3台のサーバでクラスタを構成する
+- クラスタのミドルウェアとして k3s を使用する
+- すべてのサーバをコントロールプレーン兼ワーカとしてセットアップする
+- クラスタのサーバ間通信のための内部ネットワークを運用する
+- k3s に Argo CD を入れて、 Helm チャートを管理する
+- Cloudflare の権威DNSを使用してインターネット経由での通信を受け入れる
+- 本番環境では Cloudflare のGSLB機能を使用して高可用性を実現する
+- Cilium により、グローバルIPで着信した 443/tcp, 443/udp をサービスが動作しているワークロードに振り分ける
+- 80/tcp は Listen せずに HSTS でブラウザ側でリダイレクトするようにDNSを設定する
+- eBPF として Tetragon を導入する
+- ログとメトリックスの保存と解析のために vector, greptimeDB, grafana を導入する
+- サーバの管理コンソールや k3s API へのアクセスはインターネットからのアクセスは遮断し、 AWS SSM Agent (Systems Manager Session Manager) 経由で行う
+- Keycloak の Master レルムの管理コンソール、Grafana のダッシュボードと ArgoCD の管理コンソールは AWS SSM Agent でポート転送してアクセスする(Codespaces のWeb転送でパスの問題が生じる場合は別途対策を検討する)
+
+## 構築ツール
+
+IaC のツールとしては、Terraform, Ignition(Butane) を使用する。
+
+### 初期インストール
+
+初期インストールは Flatcar Container Linux でデフォルトでサポートされている Ignition を使用する。Ignition の内容については Butane を使用して記述する。Butane は Jinja2 のテンプレートで記述し、 python のスクリプトでレンダリング後 Ingnition に埋め込む。
+
+### ミドルウェア
+
+サーバに k3s を systemd 管理のサービスとしてインストールする。k3s でクラスタを構成し、コンテナのオーケストレーションを行う。
+
+- 全サーバをコントロールプレーン兼ワーカノードとする
+- データベースを全サーバにインストールし CloudNativePG などでクラスタ化する
+- k3s のHelmチャート管理には Argo CD を使用する
+
+```mermaid
+graph TD
+  subgraph Systemd [Systemd]
+    k3s[k3s.service]
+  end
+
+  subgraph k3s-block [k3s Jobs]
+    argocd[Argo CD]
+    web-app[Web Application BFF]
+    api[Web API Server]
+    database[DBMS]
+    tetragon[Tetragon buult-in]
+    observability[Observability built-in<br>vector / greptimedb / grafana]
+  end
+  
+  k3s -->|Manages| k3s-block
+  argocd -->|Manages| web-app
+  argocd -->|Manages| api
+  argocd -->|Manages| database
+  argocd -->|Manages| tetragon
+  argocd -->|Manages| observability
+```
+
+### Helmチャート管理
+
+Argo CD を導入して Helm チャートを管理する。 Helm チャートはインフラ層には稼働監視と eBPF が組み込みチャートとしてインストールされる。
+組み込みチャートは Vultr のコンテナレジストリに登録される。チャート登録用のコンテナレジストリは terraform によって作成される。
+コンテナレジストリのユーザも terrafom によって作成される。
+Argo CD を動作させる前に稼働監視とeBPF のチャートをビルドし、コンテナレジストリに push しておく。ArgoCDにはコンテナレジストリのタグを登録する。登録後 OCI でチャートを pull して初期化する。
+
+### 稼働監視
+
+稼働監視のための vector / greptimedb / grafana が組み込まれており、障害検知、フォレンジックに利用可能である。
+
+#### 解析と蓄積
+
+vector でログとメトリックスを集めて稼働監視を行う。
+- ログの解析のために vector, greptimeDB, grafana を導入する
+- vector は containerd、k3sデーモンを含むOSレベルのログ、Tetragon のログ、各コンテナのログを収集する
+- ログを出力するデーモン、コンテナはできる限り JSON フォーマットのログを出力するように設定する
+- grafana のダッシュボードには各種ログを俯瞰できるものを掲載する
+- grafana には admin ユーザを環境変数で指定したパスワードで登録しておく
+- vector, greptimedb, grafana の設定情報は Helmチャートの ConfigMap から収集され、コントローラによって動的に構成される
+
+
+### eBPF
+eBPF の Tetragon が組み込まれており、サーバでシステムコールレベルの監視を行う。
+Tetragonのログを稼働監視で収集できるように Chart の ConfigMap に vector, greptimeDB, grafana の設定を入れる。
+
+### アップデート
+
+FLUO を使用する。（未執筆）
+
+## 構築手順
+
+### 1. 事前準備（サービスのサインアップとパラメータ収集）
+
+本手順を開始する前に、以下のサービスへの登録と設定値の取得が必要です。
+
+1. **Vultr**
+   - アカウントを作成し、課金設定を完了します。
+   - API キーを生成して控えておきます。
+2. **Cloudflare の設定**
+   - Cloudflare の管理画面から対象のドメイン (`ZONE`) のDNSゾーンが管理されていることを確認します。
+   - Cloudflare の「ダッシュボード」 > 「設定」 > 「アカウント設定.Access管理.アカウントトークン」から API トークンを作成します。（「ユーザ設定.API認証情報.APIトークン」は別のものです。混同しないように注意してください）
+   - トークンには **Zone:Read** および **DNS:Edit** の権限を付与してください。
+   - アカウント ID と発行した API トークンを控えておきます。
+3. **AWS (SSM Agent 用 IAM ユーザー / ロール)**
+   - サーバへの SSH 接続や k3s API へのアクセスを AWS SSM Session Manager 経由で行うため、AWS アカウント上に IAM ユーザーとロールを準備します。
+   - 詳細な手順は [SSM-AGENT.md](./SSM-AGENT.md) を参照してください。
+   - Codespaces から AssumeRole 専用で使用する IAM ユーザー (`codespace-access`) のアクセスキー (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`) と、SSM 操作用のロール (`SSMAgentProvisioner`) の ARN (`AWS_ROLE_ARN`) を控えておきます。
+
+### 2. GitHub Codespaces の起動と環境変数設定
+
+1. 対象のリポジトリ（本リポジトリ）の Settings ページから `Secrets and variables` > `Codespaces` を開き、以下の環境変数 (Secrets) を登録します。
+
+|環境変数名|意味|例|デフォルト/必須|
+|--|--|--|--|
+|AWS_ACCESS_KEY_ID|SSM Agent 登録・操作用に AssumeRole する IAM ユーザー (Switch Only) のアクセスキー|AKIAX..X14|必須|
+|AWS_SECRET_ACCESS_KEY|上記アクセスキーのシークレット|23DF..X14|必須|
+|AWS_ROLE_ARN|SSM Agent のアクティベーション発行や Session Manager 操作のために AssumeRole するロールの ARN|arn:aws:iam::123456789012:role/SSMAgentProvisioner|必須|
+|AWS_REGION|SSM Agent を登録する AWS リージョン|`ap-northeast-1`|必須|
+|CLOUDFLARE_ACCOUNT_ID|Cloudflare のアカウントID|be591f7..c14|必須|
+|CLOUDFLARE_ACCESS_TOKEN|Cloudflare API アクセストークン (Zone:Read + DNS:Edit 権限)|cfat_v..x14|必須|
+|STAGE|本番環境の場合は production を指定し、検証環境の場合は staging を指定する |staging|production|
+|AUTO_SHUTDOWN_AT_UTC|毎日自動シャットダウンする時刻 (UTC)。systemd OnCalendar 形式 (例: `11:00:00` = 20:00 JST)。未設定の場合は自動シャットダウンなし。|11:00:00|なし|
+|VULTR_API_KEY|Vultr API のキー|23DF..X14|必須|
+|STEP_CA_URL|step-ca が提供されているURL|`https://step-ca-xyz-abc.a.run.app`|必須|
+|STEP_CA_FINGERPRINT|step-ca の Root CA 証明書のフィンガープリント。管理コンソールでCA局の正当性チェックのためにユーザに表示する。|必須|
+|JWK_KID|JWKプロビジョナーの鍵のID|23DF..X14|必須|
+|JWK_PROVISIONER_PASSWORD|JWKプロビジョナーの鍵を復号するためのパスワード|23DF..X14|必須|
+|ZONE|システムのアプリケーションをDNS登録するゾーンゾーン配下の `-on` で終わる名前は Chip-in-v2 で使用するため、そのような名前が登録されていてはならない。|`example.com`|必須|
+|VULTR_SERVER_PLAN|Vultr のサーバのプラン名|`voc-g-8c-32gb-160s-amd`|`vc2-6c-16gb`|
+
+なお、Codespaces の変数名は小文字が禁止されているため、環境変数名も大文字のみとしています。terraform で利用する変数については postCreateCommand から呼び出されるスクリプトで TF_VAR_ を接頭辞として小文字化した環境変数に転記されます。
+
+2. リポジトリの画面に戻り、`Code` > `Codespaces` から新しい Codespace を起動します。
+   - `.devcontainer/devcontainer.json` に基づいて自動的に Terraform、Ansible、k3s がインストールされた環境が立ち上がります。
+   - `post-create.sh` により各 Ansible playbook の alias が `~/.bashrc` に設定され、playbook 名（拡張子なし）のコマンドが使えるようになります。
+   - 上記で設定した環境変数は、すべて `TF_VAR_` プレフィックスが付与されて Terraform 用の変数として自動認識されます。
+
+### 3. Terraform 初期化
+```bash
+cd terraform && terraform init && cd ..
+```
+
+### 4. SSM エージェントによるポート転送開始
+
+最初に STS Assume Role で権限のあるロールにスイッチし、その認証情報を設定した状態で SSM Agent を起動して kubectl のポート転送をバックグラウンドで起動する。その プロセスIDを ~/.ssm-agent/port-forward-pid に記録する。すでにこのファイルが存在し、かつ、そのプロセスが存在する場合は、警告メッセージを出して何もしない。
+
+```bash
+./scripts/connect-ports.py
+```
+
+### 5. インフラ構築
+
+terraform で Flatcar Container Linux を Vultr VPS で構築し、k3s をインストールします。
+必要に応じて cloudflare にDNSレコードを登録します。
+
+```bash
+./scripts/deploy.py
+```
+
+### 6. ArgoCD ブートストラップ (install-infra-apps)
+
+YAML テンプレートをレンダリングし、`~/.kube/config` を設定した上で ArgoCD に App of Apps と各種マニフェストを適用します。
+kubectl には SSM Agent 経由でアクセスします。
+
+```bash
+./scripts/install-infra-apps.py
+```
+
+実行内容:
+1. `argocd/manifests/*.yaml.j2` および `argocd/apps/infra-apps.yaml.j2` を Jinja2 でレンダリングし `rendered/` に出力
+2. sv1 から kubeconfig を取得して `~/.kube/config` に保存 (context: `sakura-k3s`)
+3. 以下のマニフェストを `kubectl apply`:
+   - `rendered/bootstrap.yaml` — ArgoCD AppProject + App of Apps
+   - `rendered/infra-apps.yaml` — cert-manager / traefik / tetragon 等の Application 定義
+   - `rendered/argocd-config.yaml` — GitHub OAuth + Ingress 設定
+   - `rendered/cert-manager-issuers.yaml` — Let's Encrypt ClusterIssuer + DigitalOcean DNS トークン
+   - `rendered/grafana-oauth-secret.yaml` — Grafana GitHub OAuth Secret
+
+適用後は ArgoCD が cert-manager / spnhub / spngw / tetragon などを自動デプロイする。進捗は以下で確認できる。
+
+```bash
+export KUBECONFIG=~/.kube/config
+kubectl get applications -n argocd
+kubectl get pods -n cert-manager
+kubectl get pods -n traefik
+```
+
+### 8. k3s API トンネルの停止（オプション）
+
+SSH 接続や k3s API へのアクセスは AWS SSM Session Manager 経由で行われ、パケットフィルタでポートを開放しないため、恒常的な無効化操作は不要である。`allow-ssh` でバックグラウンド起動した k3s API (6443) 用ポートフォワードセッションが残っている場合は、作業完了後に以下で停止しておく。
+
+```bash
+./scripts/close-ports.py
+```
+
+
+### インフラの削除
+
+```bash
+./scripts/destroy.py
+```
+
+## 検証環境を MacOS から利用する方法
+
+step CLI で検証環境用の Root CA 証明書をOSのトラストストアにインストールできます。これにより、ブラウザが検証環境のサーバ証明書を信頼し、アクセスできるようになります。
+
+```zsh
+brew install step
+step ca bootstrap \
+  --ca-url "https://<step-caのURL>" \
+  --fingerprint "<Root CAのフィンガープリント>" \
+  --install
+```
+
+また、以下でアンインストールできます。
+
+```zsh
+step certificate uninstall ~/.step/certs/root_ca.crt
+brew uninstall step
+```
