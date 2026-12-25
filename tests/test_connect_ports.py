@@ -14,7 +14,7 @@ SPEC.loader.exec_module(CONNECT_PORTS)
 
 
 class ConnectPortsTests(unittest.TestCase):
-    @patch.object(CONNECT_PORTS, "port_is_open", return_value=False)
+    @patch.object(CONNECT_PORTS, "kubernetes_api_is_ready", return_value=True)
     @patch.object(CONNECT_PORTS, "process_exists", return_value=False)
     @patch.object(CONNECT_PORTS, "assume_role_environment")
     @patch.object(CONNECT_PORTS, "require_command")
@@ -51,7 +51,7 @@ class ConnectPortsTests(unittest.TestCase):
         assume_role_environment.assert_not_called()
         self.assertEqual(popen.call_args.kwargs["env"], credentials)
 
-    @patch.object(CONNECT_PORTS, "port_is_open", return_value=True)
+    @patch.object(CONNECT_PORTS, "kubernetes_api_is_ready", return_value=True)
     @patch.object(CONNECT_PORTS, "process_exists", return_value=True)
     @patch.object(CONNECT_PORTS, "stop_stale_process")
     @patch.object(CONNECT_PORTS, "assume_role_environment")
@@ -74,7 +74,7 @@ class ConnectPortsTests(unittest.TestCase):
         assume_role_environment.assert_not_called()
         stop_stale_process.assert_not_called()
 
-    @patch.object(CONNECT_PORTS, "port_is_open", return_value=False)
+    @patch.object(CONNECT_PORTS, "kubernetes_api_is_ready", side_effect=[False, True])
     @patch.object(CONNECT_PORTS, "process_exists", return_value=True)
     @patch.object(CONNECT_PORTS, "stop_stale_process")
     @patch.object(CONNECT_PORTS, "assume_role_environment")
@@ -109,6 +109,38 @@ class ConnectPortsTests(unittest.TestCase):
 
         stop_stale_process.assert_called_once_with(123)
         assume_role_environment.assert_called_once_with()
+
+    @patch.object(CONNECT_PORTS.time, "sleep")
+    @patch.object(CONNECT_PORTS, "process_group_exists", side_effect=[True, True, False])
+    @patch.object(CONNECT_PORTS.os, "killpg")
+    def test_stops_entire_ssm_process_group(
+        self,
+        killpg,
+        _process_group_exists,
+        _sleep,
+    ) -> None:
+        CONNECT_PORTS.stop_stale_process(58454)
+
+        killpg.assert_called_once_with(58454, CONNECT_PORTS.signal.SIGTERM)
+
+    @patch.object(CONNECT_PORTS, "PID_FILE")
+    @patch.object(CONNECT_PORTS, "stop_stale_process")
+    @patch.object(CONNECT_PORTS, "kubernetes_api_is_ready", return_value=False)
+    @patch.object(CONNECT_PORTS.time, "monotonic", side_effect=[0, 31])
+    def test_fails_when_local_port_does_not_open(
+        self,
+        _monotonic,
+        _port_is_open,
+        stop_stale_process,
+        pid_file,
+    ) -> None:
+        process = Mock(pid=456, poll=Mock(return_value=None))
+
+        with self.assertRaisesRegex(RuntimeError, "did not make the Kubernetes API ready"):
+            CONNECT_PORTS.wait_for_kubernetes_api(process, timeout_seconds=30)
+
+        stop_stale_process.assert_called_once_with(456)
+        pid_file.unlink.assert_called_once_with(missing_ok=True)
 
 
 if __name__ == "__main__":

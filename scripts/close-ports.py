@@ -18,6 +18,14 @@ PID_FILE = STATE_DIR / "port-forward-pid"
 CONSOLE_STATE_FILE = STATE_DIR / "console-port-forwards.json"
 
 
+def stop_ssm_port_forward(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        logging.info("Stopped SSM port forwarding process group %d", pid)
+    except ProcessLookupError:
+        logging.warning("SSM process group %d no longer exists", pid)
+
+
 def stop_console_port_forwards() -> None:
     if not CONSOLE_STATE_FILE.exists():
         return
@@ -45,9 +53,7 @@ def main() -> None:
         return
     pid = int(PID_FILE.read_text(encoding="ascii").strip())
     try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        logging.warning("SSM process %d no longer exists", pid)
+        stop_ssm_port_forward(pid)
     finally:
         PID_FILE.unlink(missing_ok=True)
     logging.info("Stopped SSM port forwarding PID %d", pid)

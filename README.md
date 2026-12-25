@@ -9,12 +9,12 @@ SPN Hub からサーバへの接続は SPN エージェントを経由した逆�
 
 この Codespaces では以下のディレクトリに IaC の開発時に参照すべきコードを Github chip-in-v2 組織から clone しています。
 
-chip-in-inventory
-docusaurus
-spn-orchestrator-comparison-lab
-spngw
-spnhub
-step-ca-cloud-run
+- chip-in-inventory
+- docusaurus
+- spn-orchestrator-comparison-lab
+- spngw
+- spnhub
+- step-ca-cloud-run
 
 開発中に対象のリポジトリを修正する必要が出た場合にはプルリクエストを作成することにします。
 

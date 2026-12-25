@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import time
 from pathlib import Path
@@ -42,24 +43,59 @@ def process_exists(pid: int) -> bool:
     return True
 
 
-def port_is_open(port: int) -> bool:
+def kubernetes_api_is_ready() -> bool:
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
+        with socket.create_connection(("127.0.0.1", 6443), timeout=3) as connection:
+            with context.wrap_socket(connection, server_hostname="127.0.0.1"):
+                return True
     except OSError:
         return False
 
 
-def stop_stale_process(pid: int) -> None:
+def process_group_exists(pgid: int) -> bool:
     try:
-        os.kill(pid, signal.SIGTERM)
+        os.killpg(pgid, 0)
     except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_stale_process(pid: int) -> None:
+    if not process_group_exists(pid):
         return
+    os.killpg(pid, signal.SIGTERM)
     for _ in range(10):
-        if not process_exists(pid):
+        if not process_group_exists(pid):
             return
         time.sleep(0.5)
-    logging.warning("SSM process %d did not stop after SIGTERM", pid)
+    logging.warning("SSM process group %d did not stop after SIGTERM", pid)
+    os.killpg(pid, signal.SIGKILL)
+
+
+def wait_for_kubernetes_api(
+    process: subprocess.Popen[bytes], timeout_seconds: int = 30
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"SSM port forwarding exited with code {process.returncode}; "
+                f"see {LOG_FILE}"
+            )
+        if kubernetes_api_is_ready():
+            return
+        time.sleep(0.5)
+    stop_stale_process(process.pid)
+    PID_FILE.unlink(missing_ok=True)
+    raise RuntimeError(
+        "SSM port forwarding did not make the Kubernetes API ready within "
+        f"{timeout_seconds} seconds; see {LOG_FILE}"
+    )
 
 
 def main() -> None:
@@ -67,7 +103,7 @@ def main() -> None:
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if PID_FILE.exists():
         pid = int(PID_FILE.read_text(encoding="ascii").strip())
-        if process_exists(pid) and port_is_open(6443):
+        if process_exists(pid) and kubernetes_api_is_ready():
             logging.warning("SSM port forwarding is already running (PID %d)", pid)
             return
         if process_exists(pid):
@@ -115,12 +151,7 @@ def main() -> None:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    time.sleep(2)
-    if process.poll() is not None:
-        raise RuntimeError(
-            f"SSM port forwarding exited with code {process.returncode}; "
-            f"see {LOG_FILE}"
-        )
+    wait_for_kubernetes_api(process)
     PID_FILE.write_text(f"{process.pid}\n", encoding="ascii")
     PID_FILE.chmod(0o600)
     logging.info("SSM port forwarding started with PID %d", process.pid)

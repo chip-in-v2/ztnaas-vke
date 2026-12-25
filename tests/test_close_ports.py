@@ -14,6 +14,12 @@ SPEC.loader.exec_module(CLOSE_PORTS)
 
 
 class ClosePortsTests(unittest.TestCase):
+    @patch.object(CLOSE_PORTS.os, "killpg")
+    def test_stops_ssm_process_group(self, killpg) -> None:
+        CLOSE_PORTS.stop_ssm_port_forward(123)
+
+        killpg.assert_called_once_with(123, CLOSE_PORTS.signal.SIGTERM)
+
     @patch.object(CLOSE_PORTS.os, "kill")
     def test_stops_console_forwards_before_ssm_tunnel(self, kill) -> None:
         state = [
