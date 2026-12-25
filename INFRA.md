@@ -230,6 +230,13 @@ kubectl get nodes -w
 kubectl get pods -n reboot-coordinator -w
 ```
 
+### 10. インフラストラクチャの Web UI 確認
+
+以下のコマンドで ArgoCD および Grafana の Web UI をローカルにポート転送できます。
+
+```
+./scripts/foward-console-ports.py
+```
 
 ### インフラの削除
 

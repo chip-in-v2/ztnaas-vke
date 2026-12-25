@@ -15,11 +15,10 @@ spec:
       releaseName: vector
       values: |
         role: Agent
+        image:
+          base: debian
         service:
           enabled: false
-        env:
-          - name: VECTOR_LOG
-            value: info
         extraVolumes:
           - name: journal
             hostPath:
@@ -54,20 +53,23 @@ spec:
               inputs:
                 - host_metrics
               endpoint: http://greptimedb.observability.svc.cluster.local:4000/v1/prometheus/write?db=public
+              healthcheck:
+                uri: http://greptimedb.observability.svc.cluster.local:4000/v1/health
             greptimedb_logs:
-              type: http
+              type: loki
               inputs:
                 - kubernetes_logs
                 - host_journal
-              uri: http://greptimedb.observability.svc.cluster.local:4000/v1/events
-              method: post
+              endpoint: http://greptimedb.observability.svc.cluster.local:4000
+              path: /v1/loki/api/v1/push
+              compression: snappy
+              out_of_order_action: accept
               encoding:
-                codec: json
-              framing:
-                method: newline_delimited
-              batch:
-                max_events: 1000
-                timeout_secs: 2
+                codec: raw_message
+              labels:
+                source: ztnaas
+              healthcheck:
+                uri: http://greptimedb.observability.svc.cluster.local:4000/v1/health
   destination:
     server: https://kubernetes.default.svc
     namespace: observability
