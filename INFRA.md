@@ -232,10 +232,30 @@ kubectl get pods -n reboot-coordinator -w
 
 ### 10. インフラストラクチャの Web UI 確認
 
-以下のコマンドで ArgoCD および Grafana の Web UI をローカルにポート転送できます。
+Codespaces から SSM Agent で Kubernetes API へトンネル接続し、Argo CD と Grafana をローカルのポートへ転送できます。
 
+```bash
+./scripts/forward-console-ports.py
 ```
-./scripts/foward-console-ports.py
+
+起動後、Codespaces の `PORTS` タブに次のポートが検出されます。ポートの可視性は `Private` のままにし、表示されたURLをブラウザで開きます。
+
+|サービス|ローカルポート|接続先|
+|--|--:|--|
+|Argo CD|8080|`service/argocd-server:80`|
+|Grafana|3000|`service/grafana:80`|
+
+Argo CD の初期管理者パスワードは次で確認できます。Grafana は環境変数 `GRAFANA_ADMIN_PASSWORD` で設定したパスワードを使用します。
+
+```bash
+kubectl -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 --decode
+```
+
+転送を終了する場合は、UI用ポート転送とSSMトンネルをまとめて停止します。
+
+```bash
+./scripts/close-ports.py
 ```
 
 ### インフラの削除
