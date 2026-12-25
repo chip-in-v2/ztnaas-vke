@@ -150,11 +150,23 @@ def create_secret(
 
 
 def install_cilium(environment: dict[str, str]) -> None:
+    existing_release = subprocess.run(
+        ["helm", "status", "cilium", "--namespace", "kube-system"],
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if existing_release.returncode == 0:
+        logging.info("Cilium Helm release already exists; Argo CD manages it")
+        return
+
     run(
         [
             "kubectl",
             "apply",
             "--server-side",
+            "--force-conflicts",
             "--filename",
             "https://github.com/kubernetes-sigs/gateway-api/releases/download/"
             f"{GATEWAY_API_VERSION}/standard-install.yaml",
@@ -319,8 +331,11 @@ def main() -> None:
     configure_logging()
     require_command("kubectl")
     require_command("helm")
-    run(["python3", str(ROOT / "scripts" / "connect-ports.py")])
     aws_environment = assume_role_environment()
+    run(
+        ["python3", str(ROOT / "scripts" / "connect-ports.py")],
+        environment=aws_environment,
+    )
     fetch_kubeconfig(aws_environment)
     environment = kubectl_environment()
     install_cilium(environment)

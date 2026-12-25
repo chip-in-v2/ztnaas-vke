@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -41,19 +42,50 @@ def process_exists(pid: int) -> bool:
     return True
 
 
+def port_is_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def stop_stale_process(pid: int) -> None:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    for _ in range(10):
+        if not process_exists(pid):
+            return
+        time.sleep(0.5)
+    logging.warning("SSM process %d did not stop after SIGTERM", pid)
+
+
 def main() -> None:
     configure_logging()
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if PID_FILE.exists():
         pid = int(PID_FILE.read_text(encoding="ascii").strip())
-        if process_exists(pid):
+        if process_exists(pid) and port_is_open(6443):
             logging.warning("SSM port forwarding is already running (PID %d)", pid)
             return
+        if process_exists(pid):
+            logging.warning("Restarting stale SSM port forwarding (PID %d)", pid)
+            stop_stale_process(pid)
         PID_FILE.unlink()
 
     require_command("aws")
     require_command("session-manager-plugin")
-    environment = assume_role_environment()
+    has_assumed_role = all(
+        os.environ.get(name)
+        for name in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+        )
+    )
+    environment = os.environ.copy() if has_assumed_role else assume_role_environment()
     instance_id = ""
     for attempt in range(60):
         try:

@@ -209,9 +209,12 @@ SSH 接続や k3s API へのアクセスは AWS SSM Session Manager 経由で行
 ./scripts/close-ports.py
 ```
 
-### 9. 本番OSとk3s sysextの手動ローリングアップデート
+### 9. OSとk3s sysextのローリングアップデート
 
-本番環境ではFlatcarの自動更新とsystemd-sysupdateの定期実行を無効化しています。kubectl APIから対象バージョンを指定して更新Jobを作成すると、各ノードでFlatcar OSとk3s sysextがステージされ、FLUOが1台ずつcordon・drain・rebootします。
+本番環境ではFlatcarの自動更新とsystemd-sysupdateの定期実行を無効化しています。`request-update.py`で対象バージョンを指定すると、各ノードへFlatcar OSとk3s sysextをステージするJobを作成し、FLUOが再起動を管理します。
+
+- Staging: 1ノード構成です。更新エージェントがノードをcordonした後、FLUO operator自体も同じノードに再配置できるため、drainエラーにかかわらず再起動まで進みます。
+- Production: 3ノード構成です。対象ノードを事前に`reboot-paused`にして更新Jobを実行し、`cordon -> drain`が成功した後にpauseを解除します。FLUOの同時再起動上限は1で、再起動後にReadyかつschedulableになったことを確認してから次のノードへ進みます。drainに失敗した場合はノードをuncordonして再起動をpauseしたまま処理を停止します。
 
 ```bash
 ./scripts/request-update.py \
@@ -219,11 +222,12 @@ SSH 接続や k3s API へのアクセスは AWS SSM Session Manager 経由で行
   --k3s-version v1.37.4+k3s1
 ```
 
-実行したJobの状態は以下で確認できます。
+実行したJobとローリング更新の状態は以下で確認できます。
 
 ```bash
 kubectl get jobs -n reboot-coordinator
 kubectl get nodes -w
+kubectl get pods -n reboot-coordinator -w
 ```
 
 

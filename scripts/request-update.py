@@ -4,9 +4,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -26,6 +28,13 @@ except ImportError:
 OS_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 K3S_VERSION = re.compile(r"^v\d+\.\d+\.\d+\+k3s\d+$")
 KUBECONFIG = Path.home() / ".kube" / "config"
+REBOOT_PAUSED_ANNOTATION = (
+    "flatcar-linux-update.v1.flatcar-linux.net/reboot-paused"
+)
+REBOOT_NEEDED_ANNOTATION = (
+    "flatcar-linux-update.v1.flatcar-linux.net/reboot-needed"
+)
+OS_VERSION_LABEL = "flatcar-linux-update.v1.flatcar-linux.net/version"
 
 
 def parse_args() -> argparse.Namespace:
@@ -86,6 +95,136 @@ def apply_job(document: str, environment: dict[str, str]) -> None:
     print(result.stdout.strip())
 
 
+def get_node(name: str, environment: dict[str, str]) -> dict[str, object]:
+    return json.loads(
+        run(
+            ["kubectl", "get", "node", name, "--output", "json"],
+            environment=environment,
+            capture_output=True,
+        ).stdout
+    )
+
+
+def pause_reboot(name: str, environment: dict[str, str], paused: bool) -> None:
+    run(
+        [
+            "kubectl",
+            "annotate",
+            "node",
+            name,
+            f"{REBOOT_PAUSED_ANNOTATION}={str(paused).lower()}",
+            "--overwrite",
+        ],
+        environment=environment,
+    )
+
+
+def wait_for_job(name: str, environment: dict[str, str]) -> None:
+    run(
+        [
+            "kubectl",
+            "wait",
+            "--for=condition=complete",
+            f"job/{name}",
+            "--namespace=reboot-coordinator",
+            "--timeout=15m",
+        ],
+        environment=environment,
+    )
+
+
+def wait_for_reboot_needed(
+    name: str,
+    environment: dict[str, str],
+    *,
+    timeout_seconds: int = 300,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        node = get_node(name, environment)
+        annotations = node["metadata"]["annotations"]  # type: ignore[index]
+        if annotations.get(REBOOT_NEEDED_ANNOTATION) == "true":
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Timed out waiting for FLUO to report a reboot needed on {name}"
+            )
+        time.sleep(3)
+
+
+def drain_node(name: str, environment: dict[str, str]) -> None:
+    run(["kubectl", "cordon", name], environment=environment)
+    run(
+        [
+            "kubectl",
+            "drain",
+            name,
+            "--ignore-daemonsets",
+            "--delete-emptydir-data",
+            "--grace-period=600",
+            "--timeout=15m",
+        ],
+        environment=environment,
+    )
+
+
+def wait_for_node_update(
+    name: str,
+    previous_boot_id: str,
+    os_version: str,
+    k3s_version: str,
+    environment: dict[str, str],
+    *,
+    timeout_seconds: int = 1800,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        result = subprocess.run(
+            ["kubectl", "get", "node", name, "--output", "json"],
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            node = json.loads(result.stdout)
+            conditions = node["status"].get("conditions", [])
+            ready = any(
+                condition.get("type") == "Ready"
+                and condition.get("status") == "True"
+                for condition in conditions
+            )
+            node_info = node["status"].get("nodeInfo", {})
+            labels = node["metadata"].get("labels", {})
+            reboot_completed = (
+                ready
+                and node_info.get("bootID") != previous_boot_id
+                and labels.get(OS_VERSION_LABEL) == os_version
+                and node_info.get("kubeletVersion") == k3s_version
+            )
+            if reboot_completed:
+                if node["spec"].get("unschedulable", False):
+                    run(["kubectl", "uncordon", name], environment=environment)
+                return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"Timed out waiting for node {name} to reboot and become Ready "
+                f"on Flatcar {os_version} and k3s {k3s_version}"
+            )
+        time.sleep(5)
+
+
+def node_needs_update(
+    node: dict[str, object], os_version: str, k3s_version: str
+) -> bool:
+    labels = node["metadata"]["labels"]  # type: ignore[index]
+    node_info = node["status"]["nodeInfo"]  # type: ignore[index]
+    return (
+        labels.get(OS_VERSION_LABEL) != os_version
+        or node_info.get("kubeletVersion") != k3s_version
+    )
+
+
 def main() -> None:
     configure_logging()
     arguments = parse_args()
@@ -102,23 +241,75 @@ def main() -> None:
     run(["python3", str(ROOT / "scripts" / "connect-ports.py")])
     environment = os.environ.copy()
     environment["KUBECONFIG"] = str(KUBECONFIG)
+    stage = os.environ.get("STAGE", "staging")
+    if stage not in {"staging", "production"}:
+        raise RuntimeError("STAGE must be either staging or production")
     template = Environment(
         loader=FileSystemLoader(ROOT / "k8s" / "templates"),
         undefined=StrictUndefined,
         autoescape=False,
     ).get_template("update-job.yaml.j2")
-    names = node_names(environment)
+    names = sorted(node_names(environment))
+    if stage == "production" and len(names) != 3:
+        raise RuntimeError(
+            f"Production rolling update requires three nodes; found {len(names)}"
+        )
+    updated = 0
     for node in names:
+        current_node = get_node(node, environment)
+        if not node_needs_update(current_node, os_version, k3s_version):
+            logging.info("Node %s already matches the requested versions", node)
+            continue
+        if stage == "production" and current_node["spec"].get(  # type: ignore[index]
+            "unschedulable", False
+        ):
+            raise RuntimeError(
+                f"Production update cannot start while node {node} is cordoned"
+            )
+        name = job_name(node, os_version, k3s_version)
         document = template.render(
-            job_name=job_name(node, os_version, k3s_version),
+            job_name=name,
             node_name=node,
             os_version=os_version,
             k3s_version=k3s_version,
         )
-        apply_job(document, environment)
+        if stage == "staging":
+            apply_job(document, environment)
+            updated += 1
+            continue
+
+        previous_boot_id = str(
+            current_node["status"]["nodeInfo"]["bootID"]  # type: ignore[index]
+        )
+        pause_reboot(node, environment, True)
+        try:
+            apply_job(document, environment)
+            wait_for_job(name, environment)
+            wait_for_reboot_needed(node, environment)
+            drain_node(node, environment)
+            pause_reboot(node, environment, False)
+            wait_for_node_update(
+                node,
+                previous_boot_id,
+                os_version,
+                k3s_version,
+                environment,
+            )
+            updated += 1
+        except Exception:
+            logging.error(
+                "Production update stopped for %s; reboot remains paused", node
+            )
+            pause_reboot(node, environment, True)
+            try:
+                run(["kubectl", "uncordon", node], environment=environment)
+            except subprocess.CalledProcessError:
+                logging.exception("Unable to restore node %s to schedulable state", node)
+            raise
     print(
-        f"Created {len(names)} update Job(s). FLUO will drain and reboot "
-        "the nodes one at a time."
+        f"Requested updates for {updated} node(s). "
+        "Production nodes are updated and rebooted one at a time; "
+        "staging reboots directly through FLUO."
     )
 
 

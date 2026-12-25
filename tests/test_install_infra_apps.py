@@ -16,6 +16,88 @@ INSTALL_INFRA_APPS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(INSTALL_INFRA_APPS)
 
 
+class BootstrapAuthenticationTests(unittest.TestCase):
+    @patch.object(INSTALL_INFRA_APPS, "configure_logging")
+    @patch.object(INSTALL_INFRA_APPS, "require_command")
+    @patch.object(
+        INSTALL_INFRA_APPS,
+        "assume_role_environment",
+        return_value={"AWS_SESSION_TOKEN": "session-token"},
+    )
+    @patch.object(INSTALL_INFRA_APPS, "run")
+    @patch.object(INSTALL_INFRA_APPS, "fetch_kubeconfig")
+    @patch.object(INSTALL_INFRA_APPS, "kubectl_environment", return_value={})
+    @patch.object(INSTALL_INFRA_APPS, "install_cilium")
+    @patch.object(INSTALL_INFRA_APPS, "install_argocd")
+    @patch.object(INSTALL_INFRA_APPS, "configure_secrets")
+    @patch.object(INSTALL_INFRA_APPS, "wait_for_argocd_application")
+    @patch.object(INSTALL_INFRA_APPS, "render_issuer")
+    def test_reuses_one_assumed_role_for_tunnel_and_ssm(
+        self,
+        _render_issuer,
+        _wait_for_application,
+        _configure_secrets,
+        _install_argocd,
+        _install_cilium,
+        _kubectl_environment,
+        fetch_kubeconfig,
+        command_run,
+        assume_role_environment,
+        _require_command,
+        _configure_logging,
+    ) -> None:
+        INSTALL_INFRA_APPS.main()
+
+        assume_role_environment.assert_called_once_with()
+        connect_call = command_run.call_args_list[0]
+        self.assertEqual(
+            connect_call.args[0][1],
+            str(Path(INSTALL_INFRA_APPS.__file__).parent / "connect-ports.py"),
+        )
+        self.assertEqual(
+            connect_call.kwargs["environment"],
+            {"AWS_SESSION_TOKEN": "session-token"},
+        )
+        fetch_kubeconfig.assert_called_once_with(
+            {"AWS_SESSION_TOKEN": "session-token"}
+        )
+
+
+class CiliumInstallTests(unittest.TestCase):
+    @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
+    @patch.object(INSTALL_INFRA_APPS, "run")
+    def test_gateway_api_apply_forces_existing_field_ownership(
+        self,
+        command_run,
+        subprocess_run,
+    ) -> None:
+        subprocess_run.return_value = Mock(returncode=1)
+
+        INSTALL_INFRA_APPS.install_cilium({"KUBECONFIG": "/tmp/config"})
+
+        gateway_api_command = command_run.call_args_list[0].args[0]
+        self.assertIn("--server-side", gateway_api_command)
+        self.assertIn("--force-conflicts", gateway_api_command)
+        self.assertEqual(
+            gateway_api_command[-1],
+            "https://github.com/kubernetes-sigs/gateway-api/releases/"
+            "download/v1.7.1/standard-install.yaml",
+        )
+
+    @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
+    @patch.object(INSTALL_INFRA_APPS, "run")
+    def test_existing_release_is_managed_by_argocd(
+        self,
+        command_run,
+        subprocess_run,
+    ) -> None:
+        subprocess_run.return_value = Mock(returncode=0)
+
+        INSTALL_INFRA_APPS.install_cilium({"KUBECONFIG": "/tmp/config"})
+
+        command_run.assert_not_called()
+
+
 class ArgoCdApplicationTests(unittest.TestCase):
     @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
     def test_wait_for_application_accepts_synced_healthy_status(

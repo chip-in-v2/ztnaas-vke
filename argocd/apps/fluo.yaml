@@ -11,7 +11,20 @@ spec:
     repoURL: https://github.com/flatcar/flatcar-linux-update-operator.git
     targetRevision: v0.10.0
     path: examples/deploy
-    kustomize: {}
+    kustomize:
+      patches:
+        - target:
+            group: apps
+            version: v1
+            kind: Deployment
+            name: flatcar-linux-update-operator
+          patch: |-
+            - op: add
+              path: /spec/template/spec/tolerations/-
+              value:
+                key: node.kubernetes.io/unschedulable
+                operator: Exists
+                effect: NoSchedule
   destination:
     server: https://kubernetes.default.svc
     namespace: reboot-coordinator
