@@ -1,0 +1,80 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: vector
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "20"
+spec:
+  project: ztnaas
+  source:
+    repoURL: https://helm.vector.dev/
+    chart: vector
+    targetRevision: 0.64.0
+    helm:
+      releaseName: vector
+      values: |
+        role: Agent
+        service:
+          enabled: false
+        env:
+          - name: VECTOR_LOG
+            value: info
+        extraVolumes:
+          - name: journal
+            hostPath:
+              path: /var/log/journal
+        extraVolumeMounts:
+          - name: journal
+            mountPath: /var/log/journal
+            readOnly: true
+        customConfig:
+          data_dir: /vector-data-dir
+          api:
+            enabled: true
+            address: 0.0.0.0:8686
+          sources:
+            kubernetes_logs:
+              type: kubernetes_logs
+              glob_minimum_cooldown_ms: 1000
+            host_journal:
+              type: journald
+              current_boot_only: true
+              include_units:
+                - k3s.service
+                - containerd.service
+                - amazon-ssm-agent.service
+                - update-engine.service
+            host_metrics:
+              type: host_metrics
+              scrape_interval_secs: 15
+          sinks:
+            greptimedb_metrics:
+              type: prometheus_remote_write
+              inputs:
+                - host_metrics
+              endpoint: http://greptimedb.observability.svc.cluster.local:4000/v1/prometheus/write?db=public
+            greptimedb_logs:
+              type: http
+              inputs:
+                - kubernetes_logs
+                - host_journal
+              uri: http://greptimedb.observability.svc.cluster.local:4000/v1/events
+              method: post
+              encoding:
+                codec: json
+              framing:
+                method: newline_delimited
+              batch:
+                max_events: 1000
+                timeout_secs: 2
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

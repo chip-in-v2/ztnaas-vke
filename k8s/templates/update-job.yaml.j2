@@ -1,0 +1,66 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "{{ job_name }}"
+  namespace: reboot-coordinator
+  labels:
+    app.kubernetes.io/name: flatcar-manual-update
+    app.kubernetes.io/managed-by: ztnaas-vke
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: flatcar-manual-update
+    spec:
+      automountServiceAccountToken: false
+      hostNetwork: true
+      hostPID: true
+      nodeName: "{{ node_name }}"
+      restartPolicy: Never
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+      initContainers:
+        - name: stage-k3s-sysext
+          image: docker.io/library/busybox:1.37.0
+          command:
+            - /bin/chroot
+            - /host
+            - /usr/lib/systemd/systemd-sysupdate
+            - -C
+            - k3s
+            - update
+            - "{{ k3s_version }}"
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: host-root
+              mountPath: /host
+        - name: stage-flatcar-update
+          image: docker.io/library/busybox:1.37.0
+          command:
+            - /bin/chroot
+            - /host
+            - /usr/bin/flatcar-update
+            - --to-version
+            - "{{ os_version }}"
+            - --disable-afterwards
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: host-root
+              mountPath: /host
+      containers:
+        - name: completed
+          image: docker.io/library/busybox:1.37.0
+          command:
+            - /bin/true
+      volumes:
+        - name: host-root
+          hostPath:
+            path: /
+            type: Directory

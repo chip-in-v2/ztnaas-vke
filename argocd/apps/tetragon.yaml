@@ -1,0 +1,33 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: tetragon
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  project: ztnaas
+  source:
+    repoURL: https://helm.cilium.io/
+    chart: tetragon
+    targetRevision: 1.8.0
+    helm:
+      releaseName: tetragon
+      values: |
+        tetragon:
+          enableProcessCred: true
+          enableProcessNs: true
+        export:
+          stdout:
+            enabled: true
+            enabledCommand: true
+            enabledArgs: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true

@@ -1,0 +1,47 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-platform-dashboards
+  namespace: observability
+  labels:
+    grafana_dashboard: "1"
+data:
+  platform-overview.json: |
+    {
+      "annotations": {"list": []},
+      "editable": true,
+      "panels": [
+        {
+          "datasource": {"type": "prometheus", "uid": "greptimedb"},
+          "fieldConfig": {"defaults": {}, "overrides": []},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "id": 1,
+          "targets": [{"expr": "100 - (avg by(host) (host_cpu_seconds_total{mode=\"idle\"}) * 100)", "refId": "A"}],
+          "title": "Host CPU utilization",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "greptimedb"},
+          "fieldConfig": {"defaults": {"unit": "percent"}, "overrides": []},
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "id": 2,
+          "targets": [{"expr": "100 * (1 - host_memory_available_bytes / host_memory_total_bytes)", "refId": "A"}],
+          "title": "Host memory utilization",
+          "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "greptimedb"},
+          "fieldConfig": {"defaults": {"unit": "percent"}, "overrides": []},
+          "gridPos": {"h": 8, "w": 24, "x": 0, "y": 8},
+          "id": 3,
+          "targets": [{"expr": "100 * (1 - host_filesystem_avail_bytes / host_filesystem_size_bytes)", "refId": "A"}],
+          "title": "Host filesystem utilization",
+          "type": "timeseries"
+        }
+      ],
+      "schemaVersion": 39,
+      "tags": ["ztnaas", "platform"],
+      "time": {"from": "now-6h", "to": "now"},
+      "title": "ZTNaaS Platform Overview",
+      "version": 1
+    }

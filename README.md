@@ -18,6 +18,27 @@ step-ca-cloud-run
 
 開発中に対象のリポジトリを修正する必要が出た場合にはプルリクエストを作成することにします。
 
+## このリポジトリの実装
+
+初期IaCは以下の構成で実装されています。
+
+- `terraform/`: Vultr VPC・1/3ノード・Firewall・Container Registry、AWS SSM activation、Cloudflare DNS/GSLB
+- `terraform/templates/`: Jinja2 + Butaneで記述したFlatcar/Ignition設定
+- `scripts/`: 三段階デプロイ、SSMポート転送、kubeconfig取得、Argo CDブートストラップ、破棄を行うPythonツール
+- `argocd/`: Cilium、cert-manager、Tetragon、GreptimeDB、Vector、Grafana、FLUOのApp of Apps
+- `k8s/`: クラスタ共通リソースと環境別証明書発行テンプレート
+
+Codespacesの必須環境変数を設定した後、基本的な構築・確認・削除は次の順序で実行します。
+
+```bash
+terraform -chdir=terraform init
+./scripts/deploy.py
+./scripts/install-infra-apps.py
+kubectl get applications -n argocd
+```
+
+SSM AgentはFlatcarのsystemd-sysextとして起動し、公開SSHポートを利用しません。作業用のk3s APIトンネルは `./scripts/connect-ports.py` と `./scripts/close-ports.py` で管理します。詳細な変数と前提条件は [INFRA.md](./INFRA.md) を参照してください。
+
 ## テナントとレルム
 
 SPN Hub のインベントリでテナントごとにレルムを割り当てます。レルムの名前には小文字英字、数字、ハイフンのみを含むことができます。 ただし、ハイフンで始まることはできません。また、名称 master はSPN管理システム用に予約されているため、使用できません。

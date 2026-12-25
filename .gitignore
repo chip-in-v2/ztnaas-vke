@@ -42,3 +42,18 @@ terraform.rc
 # Optional: ignore plan files saved before destroying Terraform configuration
 # Uncomment the line below if you want to ignore planout files.
 # planout
+
+# Generated provisioning material and local operational state
+rendered/
+.kube/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Repositories cloned into Codespaces for reference only
+/chip-in-inventory/
+/docusaurus/
+/spn-orchestrator-comparison-lab/
+/spngw/
+/spnhub/
+/step-ca-cloud-run/

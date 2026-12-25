@@ -1,0 +1,161 @@
+variant: flatcar
+version: 1.1.0
+
+{% if console_password_hash %}
+passwd:
+  users:
+    - name: core
+      password_hash: "{{ console_password_hash }}"
+{% endif %}
+
+storage:
+  files:
+    - path: /etc/hostname
+      mode: 0644
+      overwrite: true
+      contents:
+        inline: "{{ hostname }}"
+    - path: /opt/extensions/k3s/k3s-v1.37.4+k3s1-x86-64.raw
+      mode: 0644
+      overwrite: true
+      contents:
+        source: "{{ k3s_sysext_url }}"
+        verification:
+          hash: "sha256-{{ k3s_sysext_sha256 }}"
+    - path: /etc/sysupdate.k3s.d/k3s.conf
+      mode: 0644
+      overwrite: true
+      contents:
+        inline: |
+          [Transfer]
+          Verify=false
+
+          [Source]
+          Type=url-file
+          Path=https://extensions.flatcar.org/extensions/k3s/
+          MatchPattern=k3s-v1.37.@v-%a.raw
+
+          [Target]
+          InstancesMax=3
+          Type=regular-file
+          Path=/opt/extensions/k3s
+          CurrentSymlink=/etc/extensions/k3s.raw
+    - path: /var/lib/ztnaas/internal-ip
+      mode: 0400
+      overwrite: true
+      contents:
+        source: http://169.254.169.254/v1/interfaces/1/ipv4/address
+    - path: /etc/systemd/network/10-vpc.network
+      mode: 0644
+      overwrite: true
+      contents:
+        inline: |
+          [Match]
+          Name=eth1
+
+          [Network]
+          Address={{ internal_ip }}/24
+    - path: /etc/rancher/k3s/config.yaml
+      mode: 0600
+      overwrite: true
+      contents:
+        inline: |
+{% if server_is_init %}
+          cluster-init: true
+{% else %}
+          server: "https://{{ init_ip }}:6443"
+{% endif %}
+          token: "{{ cluster_token }}"
+          node-name: "{{ hostname }}"
+          tls-san:
+            - "{{ hostname }}.{{ zone }}"
+            - "spn-manager.master-on.{{ zone }}"
+{% if not server_is_init %}
+            - "{{ init_ip }}"
+{% endif %}
+          flannel-backend: "none"
+          disable-network-policy: true
+          disable-kube-proxy: true
+          secrets-encryption: true
+          service-node-port-range: "80-32767"
+          disable:
+            - traefik
+            - servicelb
+          write-kubeconfig-mode: "0600"
+    - path: /etc/extensions/amazon-ssm-agent.raw
+      mode: 0644
+      overwrite: true
+      contents:
+        source: https://github.com/ops-frontier/ssm-agent-sysext/releases/download/latest/amazon-ssm-agent.raw
+    - path: /etc/amazon/ssm/ssm-activation.env
+      mode: 0600
+      overwrite: true
+      contents:
+        inline: |
+          SSM_ACTIVATION_CODE={{ ssm_activation_code }}
+          SSM_ACTIVATION_ID={{ ssm_activation_id }}
+          AWS_REGION={{ aws_region }}
+    - path: /etc/flatcar/update.conf
+      mode: 0644
+      overwrite: true
+      contents:
+        inline: |
+          GROUP={{ "stable" if stage == "production" else "beta" }}
+          REBOOT_STRATEGY=off
+  links:
+    - path: /etc/extensions/k3s.raw
+      target: /opt/extensions/k3s/k3s-v1.37.4+k3s1-x86-64.raw
+      overwrite: true
+      hard: false
+    - path: /etc/systemd/system/multi-user.target.wants/ssm-register.service
+      target: /usr/lib/systemd/system/ssm-register.service
+      overwrite: true
+      hard: false
+    - path: /etc/systemd/system/multi-user.target.wants/amazon-ssm-agent.service
+      target: /usr/lib/systemd/system/amazon-ssm-agent.service
+      overwrite: true
+      hard: false
+
+systemd:
+  units:
+    - name: systemd-sysext.service
+      enabled: true
+    - name: k3s-local-etcd.service
+      contents: |
+        [Unit]
+        Description=Use the local etcd endpoint after k3s has initialized
+        ConditionPathExists=/var/lib/rancher/k3s/server/db/etcd/member
+        Before=k3s.service
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/bin/sed -i s|^server:.*|server: "https://127.0.0.1:6443"| /etc/rancher/k3s/config.yaml
+        RemainAfterExit=yes
+    - name: k3s.service
+      enabled: true
+      dropins:
+        - name: 10-local-etcd.conf
+          contents: |
+            [Unit]
+            Wants=k3s-local-etcd.service
+            After=k3s-local-etcd.service
+            
+            [Service]
+            KillMode=control-group
+            ExecStartPre=/usr/bin/test -s /var/lib/ztnaas/internal-ip
+            ExecStart=
+            ExecStart=/usr/bin/xargs --arg-file=/var/lib/ztnaas/internal-ip /usr/local/bin/k3s server --node-ip
+{% if stage == "staging" %}
+
+            ExecStartPre=/usr/lib/systemd/systemd-sysupdate -C k3s update
+{% endif %}
+    - name: locksmithd.service
+      mask: true
+    - name: update-engine.service
+{% if stage == "production" %}
+      mask: true
+{% else %}
+      enabled: true
+{% endif %}
+    - name: systemd-sysupdate.timer
+      enabled: {{ "false" if stage == "production" else "true" }}

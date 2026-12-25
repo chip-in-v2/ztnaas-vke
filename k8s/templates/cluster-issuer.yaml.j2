@@ -1,0 +1,20 @@
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: ztnaas-issuer
+spec:
+  acme:
+    email: "{{ acme_email }}"
+{% if stage == "production" %}
+    server: https://acme-v02.api.letsencrypt.org/directory
+{% else %}
+    server: "{{ step_ca_url }}/acme/acme/directory"
+{% endif %}
+    privateKeySecretRef:
+      name: ztnaas-acme-account-key
+    solvers:
+      - dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-api-token
+              key: api-token

@@ -117,25 +117,42 @@ FLUO を使用する。（未執筆）
 |AWS_ACCESS_KEY_ID|SSM Agent 登録・操作用に AssumeRole する IAM ユーザー (Switch Only) のアクセスキー|AKIAX..X14|必須|
 |AWS_SECRET_ACCESS_KEY|上記アクセスキーのシークレット|23DF..X14|必須|
 |AWS_ROLE_ARN|SSM Agent のアクティベーション発行や Session Manager 操作のために AssumeRole するロールの ARN|arn:aws:iam::123456789012:role/SSMAgentProvisioner|必須|
+|AWS_MFA_SERIAL|`codespace-access` に割り当てた仮想MFAデバイスのARN|arn:aws:iam::123456789012:mfa/codespace-access|必須|
 |AWS_REGION|SSM Agent を登録する AWS リージョン|`ap-northeast-1`|必須|
 |CLOUDFLARE_ACCOUNT_ID|Cloudflare のアカウントID|be591f7..c14|必須|
 |CLOUDFLARE_ACCESS_TOKEN|Cloudflare API アクセストークン (Zone:Read + DNS:Edit 権限)|cfat_v..x14|必須|
 |STAGE|本番環境の場合は production を指定し、検証環境の場合は staging を指定する |staging|production|
 |AUTO_SHUTDOWN_AT_UTC|毎日自動シャットダウンする時刻 (UTC)。systemd OnCalendar 形式 (例: `11:00:00` = 20:00 JST)。未設定の場合は自動シャットダウンなし。|11:00:00|なし|
 |VULTR_API_KEY|Vultr API のキー|23DF..X14|必須|
+|VULTR_REGION|Vultr リージョンID|`nrt`|`nrt`|
+|VULTR_OS_ID|Vultr の Flatcar Container Linux Stable OS ID。未設定時はAPIで自動解決|`2077`|自動解決|
 |STEP_CA_URL|step-ca が提供されているURL|`https://step-ca-xyz-abc.a.run.app`|必須|
 |STEP_CA_FINGERPRINT|step-ca の Root CA 証明書のフィンガープリント。管理コンソールでCA局の正当性チェックのためにユーザに表示する。|必須|
 |JWK_KID|JWKプロビジョナーの鍵のID|23DF..X14|必須|
 |JWK_PROVISIONER_PASSWORD|JWKプロビジョナーの鍵を復号するためのパスワード|23DF..X14|必須|
 |ZONE|システムのアプリケーションをDNS登録するゾーンゾーン配下の `-on` で終わる名前は Chip-in-v2 で使用するため、そのような名前が登録されていてはならない。|`example.com`|必須|
 |VULTR_SERVER_PLAN|Vultr のサーバのプラン名|`voc-g-8c-32gb-160s-amd`|`vc2-6c-16gb`|
+|GRAFANA_ADMIN_PASSWORD|Grafana 管理者のパスワード|ランダムな長い文字列|必須|
+|CONSOLE_PASSWORD_HASH|noVNC緊急ログイン用の`core`ユーザーパスワードのSHA-512-cryptハッシュ。平文パスワードを登録しない|`$6$...`|任意|
+|ACME_EMAIL|証明書発行通知に使用するメールアドレス|`admin@example.com`|`admin@chip-in.net`|
 
 なお、Codespaces の変数名は小文字が禁止されているため、環境変数名も大文字のみとしています。terraform で利用する変数については postCreateCommand から呼び出されるスクリプトで TF_VAR_ を接頭辞として小文字化した環境変数に転記されます。
 
+`VULTR_OS_ID` を確認するには、Vultr の管理画面ではなくAPIを使用します。`VULTR_API_KEY` が設定されている Codespace で次を実行し、Stable x64 の `id` を確認します。
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer ${VULTR_API_KEY}" \
+  'https://api.vultr.com/v2/os?per_page=500' |
+  python3 -c 'import json,sys; data=json.load(sys.stdin); print(*[item for item in data["os"] if item.get("family") == "flatcar" and item.get("arch") == "x64"], sep="\n")'
+```
+
+現在の Stable x64 は ID `2077` です。通常は `VULTR_OS_ID` の設定は不要で、自動解決が利用されます。APIの一覧が変更された場合や明示的に固定したい場合のみ、確認した `id` を Codespaces Secrets の `VULTR_OS_ID` に設定してください。
+
 2. リポジトリの画面に戻り、`Code` > `Codespaces` から新しい Codespace を起動します。
-   - `.devcontainer/devcontainer.json` に基づいて自動的に Terraform、Ansible、k3s がインストールされた環境が立ち上がります。
-   - `post-create.sh` により各 Ansible playbook の alias が `~/.bashrc` に設定され、playbook 名（拡張子なし）のコマンドが使えるようになります。
-   - 上記で設定した環境変数は、すべて `TF_VAR_` プレフィックスが付与されて Terraform 用の変数として自動認識されます。
+   - `.devcontainer/devcontainer.json` に基づいて Terraform、Butane、Helm、kubectl、AWS CLI、Session Manager plugin がインストールされた環境が立ち上がります。
+   - `.devcontainer/post_create.py` により、Terraform が利用する環境変数への `TF_VAR_` 参照をシェル起動時に設定します。
+   - 運用スクリプトは大文字のCodespaces環境変数からTerraform実行環境を明示的に構成し、秘密値をコマンドライン引数へ露出しません。
 
 ### 3. Terraform 初期化
 ```bash
@@ -154,6 +171,7 @@ cd terraform && terraform init && cd ..
 
 terraform で Flatcar Container Linux を Vultr VPS で構築し、k3s をインストールします。
 必要に応じて cloudflare にDNSレコードを登録します。
+デプロイは SSM activation・VPCなどの基盤、初期ノード、全ノードの3段階で適用し、初期ノードのVPC内IPを後続ノードの参加先として確定します。
 
 ```bash
 ./scripts/deploy.py
@@ -161,7 +179,7 @@ terraform で Flatcar Container Linux を Vultr VPS で構築し、k3s をイン
 
 ### 6. ArgoCD ブートストラップ (install-infra-apps)
 
-YAML テンプレートをレンダリングし、`~/.kube/config` を設定した上で ArgoCD に App of Apps と各種マニフェストを適用します。
+SSM Run Command で `~/.kube/config` を取得した上で、Cilium、Argo CD、App of Apps と各種マニフェストを適用します。
 kubectl には SSM Agent 経由でアクセスします。
 
 ```bash
@@ -169,16 +187,12 @@ kubectl には SSM Agent 経由でアクセスします。
 ```
 
 実行内容:
-1. `argocd/manifests/*.yaml.j2` および `argocd/apps/infra-apps.yaml.j2` を Jinja2 でレンダリングし `rendered/` に出力
-2. sv1 から kubeconfig を取得して `~/.kube/config` に保存 (context: `sakura-k3s`)
-3. 以下のマニフェストを `kubectl apply`:
-   - `rendered/bootstrap.yaml` — ArgoCD AppProject + App of Apps
-   - `rendered/infra-apps.yaml` — cert-manager / traefik / tetragon 等の Application 定義
-   - `rendered/argocd-config.yaml` — GitHub OAuth + Ingress 設定
-   - `rendered/cert-manager-issuers.yaml` — Let's Encrypt ClusterIssuer + DigitalOcean DNS トークン
-   - `rendered/grafana-oauth-secret.yaml` — Grafana GitHub OAuth Secret
+1. 初期ノードからkubeconfigをSSM Run Commandで取得し、`~/.kube/config` に保存
+2. Ciliumをネットワーク初期化用にHelmで導入し、同じHelm定義をArgo CDへ引き継ぐ
+3. Argo CD を導入し、AppProjectとApp of Appsを適用
+4. Grafana管理者Secret、Cloudflare API token Secret、環境別ACME ClusterIssuerを作成
 
-適用後は ArgoCD が cert-manager / spnhub / spngw / tetragon などを自動デプロイする。進捗は以下で確認できる。
+適用後は ArgoCD が Cilium / cert-manager / Tetragon / FLUO / GreptimeDB / Vector / Grafana を自動デプロイする。進捗は以下で確認できる。
 
 ```bash
 export KUBECONFIG=~/.kube/config
@@ -193,6 +207,23 @@ SSH 接続や k3s API へのアクセスは AWS SSM Session Manager 経由で行
 
 ```bash
 ./scripts/close-ports.py
+```
+
+### 9. 本番OSとk3s sysextの手動ローリングアップデート
+
+本番環境ではFlatcarの自動更新とsystemd-sysupdateの定期実行を無効化しています。kubectl APIから対象バージョンを指定して更新Jobを作成すると、各ノードでFlatcar OSとk3s sysextがステージされ、FLUOが1台ずつcordon・drain・rebootします。
+
+```bash
+./scripts/request-update.py \
+  --os-version 4459.2.1 \
+  --k3s-version v1.37.4+k3s1
+```
+
+実行したJobの状態は以下で確認できます。
+
+```bash
+kubectl get jobs -n reboot-coordinator
+kubectl get nodes -w
 ```
 
 

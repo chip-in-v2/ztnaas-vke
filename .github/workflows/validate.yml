@@ -1,0 +1,66 @@
+name: Validate infrastructure
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: python -m pip install --requirement requirements.txt
+
+      - name: Install Butane
+        env:
+          BUTANE_VERSION: v0.29.0
+        run: |
+          curl --fail --location --silent --show-error \
+            "https://github.com/coreos/butane/releases/download/${BUTANE_VERSION}/butane-x86_64-unknown-linux-gnu" \
+            --output "$RUNNER_TEMP/butane"
+          install -m 0755 "$RUNNER_TEMP/butane" /usr/local/bin/butane
+
+      - name: Run Python tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate Terraform
+        working-directory: terraform
+        run: |
+          terraform fmt -check
+          terraform init -backend=false
+          terraform validate
+
+      - name: Validate Ignition
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from scripts.render_ignition import NodeContext, render_butane, transpile_butane
+
+          for stage in ("staging", "production"):
+              rendered = render_butane(
+                  NodeContext(1, "", "", "id", "code"),
+                  init_ip="10.42.0.11",
+                  cluster_token="token",
+                  node_count=3,
+                  stage=stage,
+                  zone="example.com",
+                  aws_region="ap-northeast-1",
+              )
+              transpile_butane(rendered, Path(f"/tmp/{stage}-ignition.json"))
+          PY

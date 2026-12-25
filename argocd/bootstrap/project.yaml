@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: ztnaas
+  namespace: argocd
+spec:
+  description: ZTNaaS platform applications
+  sourceRepos:
+    - https://github.com/chip-in-v2/ztnaas-vke.git
+    - https://github.com/cilium/cilium.git
+    - https://github.com/flatcar/flatcar-linux-update-operator.git
+    - https://helm.cilium.io/
+    - https://charts.jetstack.io/
+    - https://greptimeteam.github.io/helm-charts/
+    - https://helm.vector.dev/
+    - https://grafana.github.io/helm-charts/
+  destinations:
+    - namespace: "*"
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"

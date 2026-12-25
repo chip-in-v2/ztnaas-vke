@@ -1,0 +1,13 @@
+configs:
+  params:
+    server.insecure: true
+controller:
+  replicas: 1
+repoServer:
+  replicas: 1
+server:
+  replicas: 1
+  service:
+    type: ClusterIP
+redis-ha:
+  enabled: false
