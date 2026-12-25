@@ -1,0 +1,47 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: keycloak
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  project: ztnaas
+  source:
+    repoURL: https://charts.bitnami.com/bitnami
+    chart: keycloak
+    targetRevision: 25.2.0
+    helm:
+      releaseName: keycloak
+      values: |
+        auth:
+          adminUser: admin
+          existingSecret: keycloak-admin
+          passwordSecretKey: admin-password
+        production: true
+        proxyHeaders: xforwarded
+        httpRelativePath: /auth
+        replicaCount: 1
+        service:
+          type: ClusterIP
+        postgresql:
+          auth:
+            username: keycloak
+            database: keycloak
+            existingSecret: keycloak-admin
+            secretKeys:
+              userPasswordKey: password
+          primary:
+            persistence:
+              enabled: true
+              size: 10Gi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: identity
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

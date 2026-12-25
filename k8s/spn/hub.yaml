@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spn-hub
+  namespace: spn
+  labels:
+    app.kubernetes.io/name: spn-hub
+    app.kubernetes.io/part-of: ztnaas
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spn-hub
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spn-hub
+        app.kubernetes.io/part-of: ztnaas
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: spnhub
+          image: ghcr.io/chip-in-v2/spnhub:latest
+          env:
+            - name: SPNHUB_INVENTORY_URL
+              value: http://spn-inventory.spn.svc.cluster.local:3000/v1
+            - name: RUST_LOG
+              value: info
+          securityContext:
+            allowPrivilegeEscalation: false
+          ports:
+            - name: hub-udp
+              containerPort: 4433
+              protocol: UDP
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spn-hub
+  namespace: spn
+  labels:
+    app.kubernetes.io/name: spn-hub
+    app.kubernetes.io/part-of: ztnaas
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: spn-hub
+  ports:
+    - name: hub-udp
+      port: 4433
+      targetPort: hub-udp
+      nodePort: 4433
+      protocol: UDP

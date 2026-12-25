@@ -128,11 +128,17 @@ FLUO を使用する。（未執筆）
 |VULTR_OS_ID|Vultr の Flatcar Container Linux Stable OS ID。未設定時はAPIで自動解決|`2077`|自動解決|
 |STEP_CA_URL|step-ca が提供されているURL|`https://step-ca-xyz-abc.a.run.app`|必須|
 |STEP_CA_FINGERPRINT|step-ca の Root CA 証明書のフィンガープリント。管理コンソールでCA局の正当性チェックのためにユーザに表示する。|必須|
-|JWK_KID|JWKプロビジョナーの鍵のID|23DF..X14|必須|
+|JWK_KID|staging のサーバ証明書と全環境のSPNクライアント証明書に使用するJWKプロビジョナーの鍵ID|23DF..X14|必須|
 |JWK_PROVISIONER_PASSWORD|JWKプロビジョナーの鍵を復号するためのパスワード|23DF..X14|必須|
+
+JWKプロビジョナーの暗号化秘密鍵は `step-ca` の `/provisioners/{JWK_KID}/encrypted-key` からManagerが発行時に取得します。鍵本体をCodespacesへ登録する必要はなく、一時ファイルは0600で作成して署名後に削除します。
 |ZONE|システムのアプリケーションをDNS登録するゾーンゾーン配下の `-on` で終わる名前は Chip-in-v2 で使用するため、そのような名前が登録されていてはならない。|`example.com`|必須|
 |VULTR_SERVER_PLAN|Vultr のサーバのプラン名|`voc-g-8c-32gb-160s-amd`|`vc2-6c-16gb`|
 |GRAFANA_ADMIN_PASSWORD|Grafana 管理者のパスワード|ランダムな長い文字列|必須|
+|KEYCLOAK_ADMIN_PASSWORD|Keycloak管理者のパスワード|ランダムな長い文字列|必須|
+|KEYCLOAK_DB_PASSWORD|Keycloak PostgreSQLユーザーのパスワード|ランダムな長い文字列|必須|
+|MANAGER_DB_PASSWORD|SPN Manager PostgreSQLユーザーのパスワード|ランダムな長い文字列|必須|
+|MANAGER_DB_POSTGRES_PASSWORD|SPN Manager PostgreSQL管理者のパスワード|ランダムな長い文字列|必須|
 |CONSOLE_PASSWORD_HASH|noVNC緊急ログイン用の`core`ユーザーパスワードのSHA-512-cryptハッシュ。平文パスワードを登録しない|`$6$...`|任意|
 |ACME_EMAIL|証明書発行通知に使用するメールアドレス|`admin@example.com`|`admin@chip-in.net`|
 
@@ -192,7 +198,16 @@ kubectl には SSM Agent 経由でアクセスします。
 3. Argo CD を導入し、AppProjectとApp of Appsを適用
 4. Grafana管理者Secret、Cloudflare API token Secret、環境別ACME ClusterIssuerを作成
 
-適用後は ArgoCD が Cilium / cert-manager / Tetragon / FLUO / GreptimeDB / Vector / Grafana を自動デプロイする。進捗は以下で確認できる。
+適用後は ArgoCD が Cilium / cert-manager / step-issuer / Tetragon / FLUO / GreptimeDB / Vector / Grafana / Keycloak / Manager PostgreSQL / SPN core / Manager API を自動デプロイします。ManagerはBackend + REST APIとして実装され、React管理画面は含みません。進捗は以下で確認できます。
+
+```bash
+kubectl get applications -n argocd
+kubectl get pods -n identity
+kubectl get pods -n manager
+kubectl get pods -n spn
+```
+
+SPN Manager APIは `https://spn-manager.master-on.${ZONE}/docs`、Keycloakは同一ホストの `/auth` で公開されます。stagingのManager証明書はstep-ca JWK、productionはLet's Encrypt ClusterIssuerを使用します。SPN Agent用client証明書は全環境でstep-ca JWKから発行されます。
 
 ```bash
 export KUBECONFIG=~/.kube/config

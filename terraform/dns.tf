@@ -12,6 +12,20 @@ resource "cloudflare_dns_record" "node" {
   comment = "${local.system_name} staging origin ${tonumber(each.key) + 1}"
 }
 
+resource "cloudflare_dns_record" "spn_hub" {
+  for_each = var.boot_nodes ? {
+    for index, instance in vultr_instance.node : index => instance.main_ip
+  } : {}
+
+  zone_id = var.cloudflare_zone_id
+  name    = "spn-hub.${var.zone}"
+  content = each.value
+  type    = "A"
+  ttl     = 60
+  proxied = false
+  comment = "${local.system_name} SPN Hub node ${tonumber(each.key) + 1}"
+}
+
 resource "cloudflare_load_balancer_monitor" "https" {
   count = local.production ? 1 : 0
 

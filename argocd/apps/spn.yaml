@@ -1,0 +1,25 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: spn
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "25"
+spec:
+  project: ztnaas
+  source:
+    repoURL: https://github.com/chip-in-v2/ztnaas-vke.git
+    targetRevision: main
+    path: k8s/spn
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: spn
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

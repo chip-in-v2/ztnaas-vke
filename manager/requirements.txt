@@ -1,0 +1,9 @@
+cryptography>=44,<47
+fastapi>=0.116,<1
+httpx>=0.28,<1
+kubernetes>=33,<34
+psycopg[binary]>=3.2,<4
+pydantic>=2.11,<3
+python-jose[cryptography]>=3.4,<4
+SQLAlchemy>=2.0,<3
+uvicorn[standard]>=0.35,<1

@@ -25,13 +25,16 @@ SPN Hub からサーバへの接続は SPN エージェントを経由した逆�
 - `terraform/`: Vultr VPC・1/3ノード・Firewall・Container Registry、AWS SSM activation、Cloudflare DNS/GSLB
 - `terraform/templates/`: Jinja2 + Butaneで記述したFlatcar/Ignition設定
 - `scripts/`: 三段階デプロイ、SSMポート転送、kubeconfig取得、Argo CDブートストラップ、破棄を行うPythonツール
-- `argocd/`: Cilium、cert-manager、Tetragon、GreptimeDB、Vector、Grafana、FLUOのApp of Apps
-- `k8s/`: クラスタ共通リソースと環境別証明書発行テンプレート
+- `argocd/`: Cilium、cert-manager、step-issuer、Tetragon、GreptimeDB、Vector、Grafana、Keycloak、PostgreSQL、SPN core、Manager APIのApp of Apps
+- `k8s/`: クラスタ共通リソース、SPN/Gateway、Manager/Gateway、環境別証明書発行テンプレート
+- `manager/`: FastAPIで実装したSPN Manager Backend。Inventory、Keycloak、step-ca、Cloudflareを統合する
 
 Codespacesの必須環境変数を設定した後、基本的な構築・確認・削除は次の順序で実行します。
 
 ```bash
 terraform -chdir=terraform init
+# manager/** を main へpush、または Manager image workflow を手動実行
+gh workflow run manager-image.yml
 ./scripts/deploy.py
 ./scripts/install-infra-apps.py
 kubectl get applications -n argocd
@@ -79,12 +82,21 @@ ManageProvider <-- TenantUser
 ManageConsumer <-- TenantUser
 ```
 
-SPN管理システムのダッシュボードには上部にナビゲーションバーがあります。ナビゲーションバーには左寄せで[ロゴ](./logo.png)があり、右寄せでログインしている利用者名が表示されます。利用者名をクリックするとプロフィールとログアウトのメニューが表示され、それぞれ Keycloak のマイページとログアウトへのリンクとなっています。
-折りたたみ式サイドバーがついていて、さまざまな機能を呼び出せます。
+SPN管理システムは `spn-manager.master-on.${ZONE}` で提供するManager APIです。APIはOIDC bearer tokenを検証し、Keycloakのtenant realm、SPN Inventory、Manager PostgreSQLを統合します。現在の実装範囲はBackend + Kubernetes + REST APIで、React管理画面は含みません。
+
+主なエンドポイントは `/api/v1/tenants`、`/api/v1/tenants/{tenant}/services`、`.../providers`、`.../consumers`、`.../bffs`、`.../users` です。OpenAPI UIは `/docs` で参照できます。認証にはtenant realmで発行されたアクセストークンを使用します。
 
 ## サーバ証明書
 
-SPN管理システムは FQDN spn-manager.master-on.${ZONE} で提供されます。k8s の Cert Manager でサーバ証明書が自動的に付与されます。本番環境では Lets Encrypt から ACME DNS-01 プロトコルで取得されます。検証環境では step-ca から発行されたものを使用しますので、クライアントのトラストストアに step-ca の Root CA の証明書を登録しておく必要があります。
+SPN管理システムは FQDN `spn-manager.master-on.${ZONE}` で提供されます。Kubernetes の cert-manager がサーバ証明書を自動的に発行します。staging では JWK プロビジョナーを利用する step-ca の `StepIssuer` を、本番環境では Let's Encrypt の `ClusterIssuer` を使用します。staging のクライアントでは step-ca の Root CA をトラストストアへ登録してください。
+
+SPN Agent 用のクライアント証明書は環境にかかわらず、step-ca の JWK プロビジョナーと `StepIssuer` から発行します。サーバ証明書とクライアント証明書で issuer の選択は分離されています。
+
+```bash
+./scripts/issue-spn-client-certificate.py \
+  --name provider-www \
+  --common-name provider-www.clients.${ZONE}
+```
 
 ## 認証
 
@@ -96,46 +108,31 @@ SPN管理システムは FQDN spn-manager.master-on.${ZONE} で提供されま�
 
 ### テナント作成手順
 
-以下の手順でテナントを作成できます
+最初の利用者はmaster Keycloak realmに登録します。`POST /api/v1/tenants`でテナントを作成すると、Managerは同名のKeycloak realmとInventory realmを作成し、作成者のsubjectをTenantOwnerとしてManager DBへ保存します。名称は小文字英数字とハイフンのみで、`master`は予約されています。
 
-1. SPN管理システムにアクセスします
-2. KeyCloak のログイン画面でユーザ登録を選択します
-3. ユーザ情報を入力します
-4. メールアドレス確認要のメールを受け取り、登録確認用のURLをクリックます
-5. パスワードとパスキーを登録してログインを完了します
-6. ダッシュボードで「テナント作成」をクリックします（テナントと結びつけられていない間はそれしかできません）
-7. テナント情報を入力してテナントを作成します
+```bash
+curl -X POST "https://spn-manager.master-on.${ZONE}/api/v1/tenants" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"acme","title":"Acme"}'
+```
 
-登録したユーザはテナントに対してオーナー(TenantOwner)としてアクセスできます。
-
-### テナント削除手順
-（未執筆）
+削除はTenantOwnerまたはTenantManagerが `DELETE /api/v1/tenants/{tenant}` を実行します。ManagerはInventory realm、Keycloak realm、配下のManager DBレコードを削除します。
 
 ### ユーザ招待手順
 
-テナントのオーナはユーザを招待できます。
+TenantOwnerは `POST /api/v1/tenants/{tenant}/users/invite` で招待します。ManagerはKeycloakへユーザを作成してroleを付与し、メール確認・パスワード設定・WebAuthn登録のrequired actionsを送信します。
 
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのユーザ一覧ガジェットにアクセスし、「招待」をクリックします
-3. ユーザの情報を入力して「招待」をクリックします
-4. 招待したユーザに招待のメールが届きます
-5. 招待されたユーザはメールのURLをクリックして初期登録画面にアクセスします（有効期限はメール発信後3日です）
-6. 招待されたユーザはパスワードとパスキーを登録してログインを完了します
+```bash
+curl -X POST "/api/v1/tenants/acme/users/invite" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"user@example.com","role":"TenantUser","redirect_uri":"https://spn-manager.example.com/login"}'
+```
 
-ユーザの役割(Role)にはオーナー(TenantOwner)、サービス管理者(TenantManager)、利用者(TenantUser) があります。
+`PATCH /api/v1/tenants/{tenant}/users/{userId}` の `enabled` で無効化・有効化し、`DELETE .../users/{userId}` で削除します。ユーザ一覧は同じプレフィックスの `GET /users` です。TenantOwner/TenantManagerのみ管理操作を実行でき、TenantUserは閲覧のみ可能です。
 
-### テナントユーザ無効化手順
-（未執筆）
-
-### テナントユーザ有効化手順
-（未執筆）
-
-### テナントユーザ削除手順
-（未執筆）
-
-### 孤児ユーザ削除手順
-テナントと結びつけられていないユーザはユーザ一覧ガジェットにアクセスできませんが自分自身を削除できます。
-（未執筆）
+テナントと結びつかないユーザも自身のアクセストークンで `DELETE /api/v1/profile` を呼び出し、issuer realmから自身のsubjectを解決してKeycloakユーザを削除できます。
 
 ## サービス管理
 
@@ -144,65 +141,39 @@ SPN管理システムは FQDN spn-manager.master-on.${ZONE} で提供されま�
 
 ### サービス追加手順
 
-以下の手順でサービスを追加できます。
+TenantOwnerまたはTenantManagerは `POST /api/v1/tenants/{tenant}/services` でサービスを作成します。Manager DBへ保存後、対応するInventory Serviceへ同期します。取得・変更・削除は `GET`、`PUT`、`DELETE /api/v1/tenants/{tenant}/services/{serviceId}` です。
 
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのサービス一覧ガジェットにアクセスし、「新規作成」をクリックします
-3. テナントの情報を入力して「新規作成」をクリックします
-
-### サービス削除手順
-
-（未執筆）
+```bash
+curl -X POST "https://spn-manager.master-on.${ZONE}/api/v1/tenants/acme/services" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"www","title":"Web service","hub":"hub1"}'
+```
 
 ### プロバイダ追加手順
 
-以下の手順でプロバイダを追加できます。
+`POST /api/v1/tenants/{tenant}/services/{serviceId}/providers` でプロバイダを登録します。Managerはstep-caの `/provisioners/{kid}/encrypted-key` からJWK暗号化鍵を取得し、5分有効の証明書発行JWTを署名して返します。レスポンスにはCA URLとRoot CA fingerprintも含まれます。
 
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのサービス一覧ガジェットでで対象となるサービスの「編集」アイコンをクリックします
-3. サービス管理ガジェットが開き、プロバイダの一覧とコンシューマの一覧が表示されます
-4. 「プロバイダの登録」をクリックします
-5. プロバイダの情報を入力して「登録」をクリックします
-6. クライアント証明書発行用の JWT と Root CA のフィンガープリントが表示されます
-7. プロバイダを実装するサーバ側で step CLI にそのJWTを渡してクライアント証明書を発行します
-8. 発行されたクライアント証明書を使用して SPN Hub に接続します
+利用者はJWTを受け取った後、step CLIでクライアント証明書を発行してSPN Provider Agentへ設定します。証明書の既定有効期間はstep-caのプロビジョナー設定に従い、失効後はX5Cで更新できます。Manager APIの一覧にはactive/revoked状態を保存し、失効済みも識別できます。
 
-証明書の有効期限は 75 日ですが、そのクライアント証明書を使用して、証明書を更新できます。有効期限が切れたプロバイダは一覧に表示されなくなります。サービス管理ガジェットで「無効なものも表示する」アイコンをクリックすると、期限切れのプロバイダや抹消されたプロバイダも表示されます。
+```bash
+curl -X POST "https://spn-manager.master-on.${ZONE}/api/v1/tenants/acme/services/1/providers" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"www-primary","common_name":"provider-www.clients.example.com"}'
+```
 
 ### プロバイダ抹消手順
 
-プロバイダのクライアント証明書の有効期限が残っている状態でもプロバイダを抹消してクライアント証明書を失効させることができます。
-
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのサービス一覧ガジェットでで対象となるサービスの「編集」アイコンをクリックします
-3. サービス管理ガジェットが開き、プロバイダの一覧とコンシューマの一覧が表示されます
-4. 対象となるプロバイダの「抹消」アイコンをクリックします
-5. 確認ダイアログで「はい」をクリックします
+`DELETE /api/v1/tenants/{tenant}/services/{serviceId}/providers/{providerId}` を実行します。ManagerはDB上の状態をrevokedにし、Inventory Serviceのprovider参照からCNを外すため、該当providerは新規接続できなくなります。既存証明書の失効一覧はInventory/Manager DBの状態から判定できます。
 
 ### コンシューマ追加手順
 
-以下の手順でサービスを追加できます。
-
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのサービス一覧ガジェットでで対象となるサービスの「編集」アイコンをクリックします
-3. サービス管理ガジェットが開き、プロバイダの一覧とコンシューマの一覧が表示されます
-4. 「コンシューマの登録」をクリックします
-5. コンシューマの情報を入力して「登録」をクリックします
-6. クライアント証明書発行用の JWT と Root CA のフィンガープリントが表示されます
-7. コンシューマを実装するサーバ側で step CLI にそのJWTを渡してクライアント証明書を発行します
-8. 発行されたクライアント証明書を使用して SPN Hub に接続します
-
-証明書の有効期限は 75 日ですが、そのクライアント証明書を使用して、証明書を更新できます。有効期限が切れたコンシューマは一覧に表示されなくなります。サービス管理ガジェットで「無効なものも表示する」アイコンをクリックすると、期限切れのコンシューマや抹消されたコンシューマも表示されます。
+コンシューマは `POST /api/v1/tenants/{tenant}/services/{serviceId}/consumers` で登録します。レスポンスと証明書発行手順はプロバイダと同じで、ManagerはInventory Serviceのconsumers一覧へCNを追加します。失効は `DELETE .../consumers/{consumerId}` です。
 
 ### コンシューマ抹消手順
 
-コンシューマのクライアント証明書の有効期限が残っている状態でもコンシューマを抹消してクライアント証明書を失効させることができます。
-
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのサービス一覧ガジェットでで対象となるサービスの「編集」アイコンをクリックします
-3. サービス管理ガジェットが開き、プロバイダの一覧とコンシューマの一覧が表示されます
-4. 対象となるコンシューマの「抹消」アイコンをクリックします
-5. 確認ダイアログで「はい」をクリックします
+`DELETE /api/v1/tenants/{tenant}/services/{serviceId}/consumers/{consumerId}` を実行します。Managerは状態をrevokedにし、Inventory Serviceのconsumers一覧からCNを削除します。
 
 ## BFF 管理
 
@@ -211,19 +182,23 @@ SPN管理システムは FQDN spn-manager.master-on.${ZONE} で提供されま�
 
 ### BFF 追加手順
 
-以下の手順でBFFを追加できます。受信すためのFQDNを指定する必要があります。検証環境では step-ca でサーバ証明書を取得します。BFFを作成すると ${BFF名}.${テナント名}-on.${ZONE}というFQDNで API Gateway のIPアドレスが登録されます。本番環境では Lets Encrypt から HTTP-01 でサーバ証明書を指定します。BFFは登録されているFQDNにマッチしないサーバ名でアクセスすると TLS の接続ネゴシエーションに失敗するようになっています。
+`POST /api/v1/tenants/{tenant}/bffs` でBFFを作成します。入力した `service_id` に対応するSPN Serviceをupstreamとして、Managerは次を作成します。
 
-1. ログインしてダッシュボードにアクセスします
-2. ダッシュボードのBFF一覧ガジェットにアクセスし、「新規作成」をクリックします
-3. BFFの情報を入力して「新規作成」をクリックします
+- `${bff}.${tenant}-on.${ZONE}` のCloudflare CNAME
+- stagingではstep-ca、productionではLet's Encryptのサーバ証明書
+- step-ca JWK `StepIssuer` を使うSPN consumerクライアント証明書
+- `consumer` agent DeploymentとClusterIP Service
+- Inventory VirtualHost/RoutingChain
+- 必要な場合はtenant Keycloak realm内のOIDC client
 
-BFF のアップストリームとして HTTP/1.1 を受信するサービスを指定できます。BFF は SPN Consumer Agent に対してリクエストをプロキシ転送します。SPN Comsumer Agent は SPN Hub 経由でサービスに接続します。
+```bash
+curl -X POST "https://spn-manager.master-on.${ZONE}/api/v1/tenants/acme/bffs" \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"admin","service_id":1,"common_name":"admin.clients.example.com","use_keycloak":true}'
+```
 
-### BFF 変更手順
-(未執筆)
-
-### BFF 削除手順
-(未執筆)
+BFFの更新は `PUT /api/v1/tenants/{tenant}/bffs/{bffId}`、削除は `DELETE` です。削除時はconsumer Deployment/Service、証明書、Cloudflare DNS、Keycloak client、Inventory virtual host/routing chainをまとめて削除します。
 
 ## 利用例1: MacOS の VNC 画面共有
 
@@ -231,7 +206,7 @@ MacOS の VNC 画面共有を SPN Hub 経由にする例について説明しま
 
 ### セットアップ手順1. サービス登録
 
-テナントを test という名前で作成し、サービスを vnc-share-1 と言う名前で登録し、プロバイダとコンシューマを登録し、それぞれのクライアント証明書発行用の JWT と Root CA のフィンガープリントを控えます。
+テナントを `test` として作成し、サービス `vnc-share-1` を登録します。`POST .../providers` と `POST .../consumers` のレスポンスから、それぞれの証明書発行JWT、CA URL、Root CA fingerprintを取得します。Manager APIは両endpointをManager PostgreSQLへ記録し、Inventory Serviceのprovider/consumers CNへ同期します。
 
 ### セットアップ手順2. サーバ側VNC共有の設定
 
@@ -294,19 +269,19 @@ spnagentctl consumer add は spnagent を LaunchAgent として登録します�
 
 ## 利用例2: インフラ系管理コンソールへのアクセス
 
-SPN Hub を ArgoCD や Grafana などインフラを管理するためのコンソールを Web に公開するために使います。それらのサーバはコンテナ内で 127.0.0.1 にバインドし、サイドカーで spnagent を動かして SPN Hub に Provider として接続します。作業者はインターネット経由で BFF にアクセスし、SPN Hub 経由でそれらにアクセスします。通常時は公開せずに作業時のみアクセス可能にする（JITアクセス）ことも可能です（今回は実装しない）。
+SPN Hub を ArgoCD や Grafana などインフラを管理するためのコンソールを Web に公開するために使います。それらのサーバはコンテナ内で 127.0.0.1 にバインドし、サイドカーで spnagent を動かして SPN Hub に Provider として接続します。作業者はインターネット経由で BFF にアクセスし、SPN Hub 経由でそれらにアクセスします。通常時は公開せずに作業時のみアクセス可能にするJITアクセスは将来対応です。現在はBFFを作成すると常時到達可能になります。
 
 ### セットアップ手順1. サービス登録
 
-テナントを test という名前で作成し、サービスを argocd と言う名前で登録し、プロバイダを登録し、クライアント証明書発行用の JWT と Root CA のフィンガープリントを控えます。
+テナント `test` にサービス `argocd` を作成し、ArgoCD Podまたは同一namespaceのsidecarが接続するproviderを登録します。Managerのprovider登録APIから取得したJWTでSPN providerクライアント証明書を発行します。
 
 ### セットアップ手順2. SPNエージェントコンテナイメージを作成
 
-コンテナイメージは scratch に spnagent のバイナリを入れます。パラメータは環境変数で設定します。
+Providerは `ghcr.io/chip-in-v2/spnagent/provider:latest` を使用し、`FORWARD_ADDRESS=127.0.0.1:<ArgoCD port>`、`SPN_HUB_HOSTNAME=spn-hub.${ZONE}`、step-ca発行済みクライアント証明書を設定します。BFF側のconsumerはManager APIがDeploymentとして生成します。
 
 ### セットアップ手順3. BFFの作成
 
-インフラ系管理コンソール用のBFFを argocd と言う名前で作成します。テナントの Keycloak と認証連携させます。
+`POST /api/v1/tenants/test/bffs` で `service_id` に `argocd` のID、`name=argocd`、`use_keycloak=true` を指定します。Managerはconsumer client証明書、BFFサーバ証明書、Cloudflare CNAME、Keycloak OIDC client、Inventory routeを作成します。
 
 ### セットアップ手順4. 接続テスト
 

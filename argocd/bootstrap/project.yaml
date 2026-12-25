@@ -14,6 +14,8 @@ spec:
     - https://greptimeteam.github.io/helm-charts/
     - https://helm.vector.dev/
     - https://grafana.github.io/helm-charts/
+    - https://smallstep.github.io/helm-charts
+    - https://charts.bitnami.com/bitnami
   destinations:
     - namespace: "*"
       server: https://kubernetes.default.svc

@@ -1,0 +1,61 @@
+import unittest
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class SpnManifestTests(unittest.TestCase):
+    def documents(self, relative_path: str) -> list[dict]:
+        return list(
+            yaml.safe_load_all((ROOT / relative_path).read_text(encoding="utf-8"))
+        )
+
+    def test_gateway_exposes_fixed_https_node_port(self) -> None:
+        service = next(
+            document
+            for document in self.documents("k8s/spn/gateway.yaml")
+            if document.get("kind") == "Service"
+        )
+
+        self.assertEqual(service["spec"]["type"], "NodePort")
+        https = next(
+            port for port in service["spec"]["ports"] if port["name"] == "https"
+        )
+        self.assertEqual(https["port"], 443)
+        self.assertEqual(https["nodePort"], 443)
+        self.assertEqual(https["targetPort"], "https")
+
+    def test_inventory_uses_runtime_generated_secret(self) -> None:
+        stateful_set = next(
+            document
+            for document in self.documents("k8s/spn/inventory.yaml")
+            if document.get("kind") == "StatefulSet"
+        )
+        config_volume = next(
+            volume
+            for volume in stateful_set["spec"]["template"]["spec"]["volumes"]
+            if volume["name"] == "config"
+        )
+
+        self.assertEqual(config_volume["secret"]["secretName"], "spn-inventory-config")
+
+    def test_manager_has_least_privilege_spn_role(self) -> None:
+        role = next(
+            document
+            for document in self.documents("k8s/manager/resources.yaml")
+            if document.get("kind") == "Role"
+        )
+
+        resources = {
+            resource
+            for rule in role["rules"]
+            for resource in rule["resources"]
+        }
+        self.assertEqual(resources, {"deployments", "services", "certificates"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 
 import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 try:
@@ -20,6 +24,7 @@ try:
         fail_with_message,
         require_command,
         require_environment,
+        resolve_cloudflare_zone_id,
         resolve_ssm_instance_id,
         run,
     )
@@ -32,6 +37,7 @@ except ImportError:
         fail_with_message,
         require_command,
         require_environment,
+        resolve_cloudflare_zone_id,
         resolve_ssm_instance_id,
         run,
     )
@@ -235,6 +241,73 @@ def install_argocd(environment: dict[str, str]) -> None:
         )
 
 
+def configure_manager_secrets(environment: dict[str, str]) -> None:
+    ensure_namespace("identity", environment)
+    keycloak_password = require_environment("KEYCLOAK_ADMIN_PASSWORD")
+    keycloak_db_password = require_environment("KEYCLOAK_DB_PASSWORD")
+    create_secret(
+        "keycloak-admin",
+        "identity",
+        {
+            "admin-password": keycloak_password,
+            "password": keycloak_db_password,
+        },
+        environment,
+    )
+
+    ensure_namespace("manager", environment)
+    manager_db_password = require_environment("MANAGER_DB_PASSWORD")
+    create_secret(
+        "manager-db",
+        "manager",
+        {
+            "postgres-password": require_environment("MANAGER_DB_POSTGRES_PASSWORD"),
+            "password": manager_db_password,
+        },
+        environment,
+    )
+
+    ensure_namespace("spn", environment)
+    create_secret(
+        "step-issuer-provisioner-password",
+        "spn",
+        {"password": require_environment("JWK_PROVISIONER_PASSWORD")},
+        environment,
+    )
+    create_secret(
+        "manager-api",
+        "spn",
+        {
+            "database-url": (
+                "postgresql+psycopg://ztnaas:"
+                f"{manager_db_password}@manager-db-postgresql.manager.svc.cluster.local:5432/ztnaas"
+            ),
+            "oidc-issuer": (
+                "https://spn-manager.master-on."
+                f"{require_environment('ZONE')}/auth/realms/master"
+            ),
+            "oidc-jwks-url": (
+                "http://keycloak.identity.svc.cluster.local/auth/realms/master/"
+                "protocol/openid-connect/certs"
+            ),
+            "zone": require_environment("ZONE"),
+            "cloudflare-api-token": require_environment("CLOUDFLARE_ACCESS_TOKEN"),
+            "cloudflare-zone-id": resolve_cloudflare_zone_id(),
+            "stage": os.environ.get("STAGE", "staging"),
+            "step-ca-url": require_environment("STEP_CA_URL"),
+            "step-ca-fingerprint": require_environment("STEP_CA_FINGERPRINT"),
+            "jwk-kid": require_environment("JWK_KID"),
+        },
+        environment,
+    )
+    create_secret(
+        "keycloak-admin",
+        "spn",
+        {"admin-password": keycloak_password},
+        environment,
+    )
+
+
 def configure_secrets(environment: dict[str, str]) -> None:
     ensure_namespace("observability", environment)
     create_secret(
@@ -307,6 +380,267 @@ def wait_for_argocd_application(
         time.sleep(3)
 
 
+def configure_step_issuer(environment: dict[str, str]) -> None:
+    ensure_namespace("spn", environment)
+    create_secret(
+        "step-issuer-provisioner-password",
+        "spn",
+        {"password": require_environment("JWK_PROVISIONER_PASSWORD")},
+        environment,
+    )
+    ca_bundle_path = Path("/etc/ssl/certs/ca-certificates.crt")
+    if not ca_bundle_path.is_file():
+        raise RuntimeError(f"CA bundle does not exist at {ca_bundle_path}")
+    document = {
+        "apiVersion": "certmanager.step.sm/v1beta1",
+        "kind": "StepIssuer",
+        "metadata": {"name": "step-issuer", "namespace": "spn"},
+        "spec": {
+            "url": require_environment("STEP_CA_URL"),
+            "caBundle": base64.b64encode(
+                ca_bundle_path.read_bytes()
+            ).decode("ascii"),
+            "provisioner": {
+                "name": "cert-manager",
+                "kid": require_environment("JWK_KID"),
+                "passwordRef": {
+                    "name": "step-issuer-provisioner-password",
+                    "key": "password",
+                },
+            },
+        },
+    }
+    apply_yaml(yaml.safe_dump(document, sort_keys=False), environment)
+
+
+def read_secret_text(name: str, key: str, environment: dict[str, str]) -> str:
+    result = run(
+        [
+            "kubectl",
+            "get",
+            "secret",
+            name,
+            "--namespace=spn",
+            "--output",
+            "json",
+        ],
+        environment=environment,
+        capture_output=True,
+    )
+    data = json.loads(result.stdout).get("data", {})
+    if key not in data:
+        raise RuntimeError(f"Secret {name} does not contain {key}")
+    return base64.b64decode(data[key]).decode("ascii")
+
+
+def new_master_realm(zone: str) -> dict:
+    manager_zone = f"master-on.{zone}"
+    device_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    signing_key = device_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+    verification_key = device_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+    return {
+        "name": "master",
+        "title": "ZTNaaS master realm",
+        "description": "Master realm for ZTNaaS infrastructure management.",
+        "deviceIdSigningKey": signing_key,
+        "deviceIdVerificationKey": verification_key,
+        "sessionTimeout": 2592000,
+        "administrators": [],
+        "expiredAt": "not-implemented",
+        "disabled": False,
+        "zones": [
+            {
+                "name": manager_zone,
+                "title": manager_zone,
+                "description": "ZTNaaS management zone.",
+                "subdomains": [
+                    {"name": "spn-manager", "title": "SPN Manager"}
+                ],
+            }
+        ],
+        "virtualHosts": [
+            {
+                "name": "spn-manager",
+                "title": "SPN Manager",
+                "subdomain": (
+                    f"urn:chip-in:subdomain:master:{manager_zone}:spn-manager"
+                ),
+                "disabled": False,
+            }
+        ],
+        "routingChains": [
+            {
+                "name": "default",
+                "title": "Default SPN Manager route",
+                "rules": [
+                    {
+                        "match": (
+                            f"hostname.equals('spn-manager.{manager_zone}') and "
+                            "request.path.starts_with('/auth')"
+                        ),
+                        "action": {
+                            "type": "proxy",
+                            "upstream": "http://keycloak.identity.svc.cluster.local",
+                        },
+                    },
+                    {
+                        "match": f"hostname.equals('spn-manager.{manager_zone}')",
+                        "action": {
+                            "type": "proxy",
+                            "upstream": "http://spn-manager.spn.svc.cluster.local",
+                        },
+                    }
+                ],
+            }
+        ],
+        "hubs": [
+            {
+                "name": "hub1",
+                "title": "ZTNaaS Hub",
+                "fqdn": f"spn-hub.{zone}",
+                "serverAddress": "0.0.0.0",
+                "serverPort": 4433,
+                "attributes": {},
+                "services": [],
+            }
+        ],
+    }
+
+
+def configure_spn_inventory(environment: dict[str, str]) -> None:
+    zone = require_environment("ZONE")
+    existing = subprocess.run(
+        [
+            "kubectl",
+            "get",
+            "secret",
+            "spn-inventory-config",
+            "--namespace=spn",
+            "--output=jsonpath={.data.config\\.yaml}",
+        ],
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if existing.returncode == 0 and existing.stdout.strip():
+        config = yaml.safe_load(
+            base64.b64decode(existing.stdout.strip()).decode("utf-8")
+        )
+        realm = config["realms"][0]
+    else:
+        realm = new_master_realm(zone)
+        config = {"realms": [realm]}
+
+    with urllib.request.urlopen(
+        f"{require_environment('STEP_CA_URL').rstrip('/')}/roots.pem",
+        timeout=30,
+    ) as response:
+        realm["cacert"] = response.read().decode("ascii")
+    realm["virtualHosts"][0]["certificate"] = read_secret_text(
+        "spn-manager-tls", "tls.crt", environment
+    )
+    realm["virtualHosts"][0]["key"] = read_secret_text(
+        "spn-manager-tls", "tls.key", environment
+    )
+    realm["hubs"][0]["serverCert"] = read_secret_text(
+        "spn-hub-tls", "tls.crt", environment
+    )
+    realm["hubs"][0]["serverCertKey"] = read_secret_text(
+        "spn-hub-tls", "tls.key", environment
+    )
+    create_secret(
+        "spn-inventory-config",
+        "spn",
+        {"config.yaml": yaml.safe_dump(config, sort_keys=False)},
+        environment,
+    )
+
+
+def configure_hub_certificate(environment: dict[str, str]) -> None:
+    zone = require_environment("ZONE")
+    hub_fqdn = f"spn-hub.{zone}"
+    certificate = {
+        "apiVersion": "cert-manager.io/v1",
+        "kind": "Certificate",
+        "metadata": {"name": "spn-hub", "namespace": "spn"},
+        "spec": {
+            "secretName": "spn-hub-tls",
+            "commonName": hub_fqdn,
+            "dnsNames": [hub_fqdn],
+            "usages": ["server auth"],
+            "issuerRef": {
+                "group": "certmanager.step.sm",
+                "kind": "StepIssuer",
+                "name": "step-issuer",
+            },
+        },
+    }
+    apply_yaml(yaml.safe_dump(certificate, sort_keys=False), environment)
+    run(
+        [
+            "kubectl",
+            "wait",
+            "--for=condition=Ready",
+            "certificate/spn-hub",
+            "--namespace=spn",
+            "--timeout=10m",
+        ],
+        environment=environment,
+    )
+
+
+def configure_server_certificate(environment: dict[str, str]) -> None:
+    stage = os.environ.get("STAGE", "staging")
+    if stage not in {"staging", "production"}:
+        raise RuntimeError("STAGE must be either staging or production")
+    zone = require_environment("ZONE")
+    certificate_fqdn = f"spn-manager.master-on.{zone}"
+    if stage == "staging":
+        issuer_reference = {
+            "group": "certmanager.step.sm",
+            "kind": "StepIssuer",
+            "name": "step-issuer",
+        }
+    else:
+        issuer_reference = {
+            "group": "cert-manager.io",
+            "kind": "ClusterIssuer",
+            "name": "ztnaas-issuer",
+        }
+    certificate = {
+        "apiVersion": "cert-manager.io/v1",
+        "kind": "Certificate",
+        "metadata": {"name": "spn-manager", "namespace": "spn"},
+        "spec": {
+            "secretName": "spn-manager-tls",
+            "commonName": certificate_fqdn,
+            "dnsNames": [certificate_fqdn],
+            "usages": ["server auth"],
+            "issuerRef": issuer_reference,
+        },
+    }
+    apply_yaml(yaml.safe_dump(certificate, sort_keys=False), environment)
+    run(
+        [
+            "kubectl",
+            "wait",
+            "--for=condition=Ready",
+            "certificate/spn-manager",
+            "--namespace=spn",
+            "--timeout=10m",
+        ],
+        environment=environment,
+    )
+
+
 def render_issuer(environment: dict[str, str]) -> Path:
     stage = os.environ.get("STAGE", "staging")
     template_environment = Environment(
@@ -341,6 +675,7 @@ def main() -> None:
     install_cilium(environment)
     install_argocd(environment)
     configure_secrets(environment)
+    configure_manager_secrets(environment)
     wait_for_argocd_application("ztnaas-infra", environment)
     wait_for_argocd_application("cert-manager", environment)
     run(
@@ -348,6 +683,31 @@ def main() -> None:
         environment=environment,
     )
     render_issuer(environment)
+    wait_for_argocd_application("step-issuer", environment)
+    run(
+        [
+            "kubectl",
+            "wait",
+            "--for=condition=Established",
+            "crd/stepissuers.certmanager.step.sm",
+            "--timeout=5m",
+        ],
+        environment=environment,
+    )
+    configure_step_issuer(environment)
+    configure_server_certificate(environment)
+    configure_hub_certificate(environment)
+    configure_spn_inventory(environment)
+    run(
+        [
+            "kubectl",
+            "rollout",
+            "restart",
+            "statefulset/spn-inventory",
+            "--namespace=spn",
+        ],
+        environment=environment,
+    )
     logging.info("Argo CD bootstrap completed")
     logging.info("Run kubectl get applications -n argocd to monitor synchronization")
 

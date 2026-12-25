@@ -1,0 +1,30 @@
+from functools import lru_cache
+from pydantic import BaseModel, Field
+
+
+class Settings(BaseModel):
+    database_url: str = Field(alias="DATABASE_URL")
+    inventory_url: str = Field("http://spn-inventory.spn.svc.cluster.local:3000/v1", alias="INVENTORY_URL")
+    keycloak_url: str = Field("http://keycloak.identity.svc.cluster.local", alias="KEYCLOAK_URL")
+    keycloak_admin_user: str = Field(alias="KEYCLOAK_ADMIN_USER")
+    keycloak_admin_password: str = Field(alias="KEYCLOAK_ADMIN_PASSWORD")
+    oidc_issuer: str = Field(alias="OIDC_ISSUER")
+    oidc_jwks_url: str = Field(alias="OIDC_JWKS_URL")
+    oidc_audience: str = Field("ztnaas-manager", alias="OIDC_AUDIENCE")
+    zone: str = Field(alias="ZONE")
+    cloudflare_api_token: str = Field(alias="CLOUDFLARE_ACCESS_TOKEN")
+    cloudflare_zone_id: str = Field(alias="CLOUDFLARE_ZONE_ID")
+    stage: str = Field("staging", alias="STAGE")
+    step_ca_url: str = Field(alias="STEP_CA_URL")
+    step_ca_fingerprint: str = Field(alias="STEP_CA_FINGERPRINT")
+    jwk_kid: str = Field(alias="JWK_KID")
+    jwk_provisioner_password: str = Field(
+        "/run/secrets/step-ca/password", alias="JWK_PROVISIONER_PASSWORD_FILE"
+    )
+
+    model_config = {"populate_by_name": True}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings.model_validate({name: value for name, value in __import__("os").environ.items()})

@@ -1,0 +1,372 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+from .config import Settings
+
+
+class UpstreamError(RuntimeError):
+    pass
+
+
+class InventoryClient:
+    def __init__(self, settings: Settings) -> None:
+        self.base_url = settings.inventory_url.rstrip("/")
+
+    def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        response = httpx.request(
+            method,
+            f"{self.base_url}{path}",
+            json=body,
+            timeout=20,
+        )
+        if response.status_code >= 400:
+            raise UpstreamError(f"Inventory returned {response.status_code}: {response.text}")
+        return response.json() if response.content else None
+
+    def create_realm(self, name: str, title: str, ca_cert: str, signing_key: str, verify_key: str) -> Any:
+        return self.request("POST", "/realms", {
+            "name": name,
+            "title": title,
+            "cacert": ca_cert,
+            "deviceIdSigningKey": signing_key,
+            "deviceIdVerificationKey": verify_key,
+            "sessionTimeout": 2592000,
+            "administrators": [],
+            "disabled": False,
+        })
+
+    def delete_realm(self, name: str) -> Any:
+        return self.request("DELETE", f"/realms/{quote(name, safe='')}")
+
+    def create_service(self, realm: str, hub: str, payload: dict[str, Any]) -> Any:
+        return self.request(
+            "POST",
+            f"/realms/{quote(realm, safe='')}/hubs/{quote(hub, safe='')}/services",
+            payload,
+        )
+
+    def update_service(self, realm: str, hub: str, service: str, payload: dict[str, Any]) -> Any:
+        return self.request(
+            "PUT",
+            f"/realms/{quote(realm, safe='')}/hubs/{quote(hub, safe='')}/services",
+            {"name": service, **payload},
+        )
+
+    def delete_service(self, realm: str, hub: str, service: str) -> Any:
+        return self.request(
+            "DELETE",
+            f"/realms/{quote(realm, safe='')}/hubs/{quote(hub, safe='')}/services/{quote(service, safe='')}",
+        )
+
+    def create_bff(
+        self,
+        realm: str,
+        zone: str,
+        name: str,
+        hostname: str,
+        upstream: str,
+        oidc: tuple[str, str] | None,
+        internal_issuer: str,
+        certificate: str,
+        certificate_key: str,
+    ) -> None:
+        try:
+            self.request("POST", f"/realms/{quote(realm, safe='')}/zones", {
+                "name": zone,
+                "title": zone,
+            })
+        except UpstreamError as error:
+            if "400" not in str(error):
+                raise
+        self.request(
+            "POST",
+            f"/realms/{quote(realm, safe='')}/zones/{quote(zone, safe='')}/subdomains",
+            {"name": name, "title": name},
+        )
+        subdomain_urn = f"urn:chip-in:subdomain:{realm}:{zone}:{name}"
+        self.request("POST", f"/realms/{quote(realm, safe='')}/virtual-hosts", {
+            "name": name,
+            "title": name,
+            "subdomain": subdomain_urn,
+            "certificate": certificate,
+            "key": certificate_key,
+            "disabled": False,
+        })
+        if oidc is None:
+            action: dict[str, Any] = {"type": "proxy", "upstream": upstream}
+        else:
+            client_id, client_secret = oidc
+            action = {
+                "type": "requireAuthentication",
+                "authScopeName": f"{name}-scope",
+                "protectedUpstream": upstream,
+                "oidcClientId": client_id,
+                "oidcClientSecret": client_secret,
+                "oidcRedirectUrl": f"https://{hostname}/oauth/callback",
+                "oidcAuthorizationEndpoint": (
+                    f"https://{hostname}/auth/realms/{realm}/protocol/openid-connect/auth"
+                ),
+                "oidcTokenEndpoint": (
+                    f"{internal_issuer}/protocol/openid-connect/token"
+                ),
+            }
+        routing_chain = {
+            "name": f"{name}-route",
+            "title": f"Routing for {hostname}",
+            "rules": [
+                {
+                    "match": f"hostname.equals('{hostname}')",
+                    "action": action,
+                }
+            ],
+        }
+        self.request("POST", f"/realms/{quote(realm, safe='')}/routing-chains", routing_chain)
+
+    def delete_bff(self, realm: str, zone: str, name: str) -> None:
+        prefix = f"/realms/{quote(realm, safe='')}"
+        self.request("DELETE", f"{prefix}/routing-chains/{quote(f'{name}-route', safe='')}")
+        self.request("DELETE", f"{prefix}/virtual-hosts/{quote(name, safe='')}")
+        self.request(
+            "DELETE",
+            f"{prefix}/zones/{quote(zone, safe='')}/subdomains/{quote(name, safe='')}",
+        )
+
+
+class KeycloakClient:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.base_url = settings.keycloak_url.rstrip("/")
+
+    def admin_token(self) -> str:
+        response = httpx.post(
+            f"{self.base_url}/realms/master/protocol/openid-connect/token",
+            data={
+                "grant_type": "password",
+                "client_id": "admin-cli",
+                "username": self.settings.keycloak_admin_user,
+                "password": self.settings.keycloak_admin_password,
+            },
+            timeout=20,
+        )
+        if response.status_code >= 400:
+            raise UpstreamError(f"Keycloak authentication failed: {response.text}")
+        return response.json()["access_token"]
+
+    def request(self, method: str, path: str, body: Any = None) -> Any:
+        response = httpx.request(
+            method,
+            f"{self.base_url}/admin{path}",
+            json=body,
+            headers={"Authorization": f"Bearer {self.admin_token()}"},
+            timeout=20,
+        )
+        if response.status_code >= 400:
+            raise UpstreamError(f"Keycloak returned {response.status_code}: {response.text}")
+        return response.json() if response.content else None
+
+    def create_realm(self, name: str, title: str) -> None:
+        self.request("POST", "/realms", {
+            "realm": name,
+            "displayName": title,
+            "enabled": True,
+            "registrationAllowed": True,
+            "verifyEmail": True,
+            "resetPasswordAllowed": True,
+            "rememberMe": True,
+            "roles": {"realm": [
+                {"name": "TenantOwner"},
+                {"name": "TenantManager"},
+                {"name": "TenantUser"},
+            ]},
+        })
+
+    def delete_realm(self, name: str) -> None:
+        self.request("DELETE", f"/realms/{quote(name, safe='')}")
+
+    def list_users(self, realm: str) -> list[dict[str, Any]]:
+        return self.request("GET", f"/realms/{quote(realm, safe='')}/users") or []
+
+    def create_user(self, realm: str, email: str, role: str, redirect_uri: str) -> None:
+        realm_path = quote(realm, safe="")
+        response = httpx.post(
+            f"{self.base_url}/admin/realms/{realm_path}/users",
+            json={
+                "username": email,
+                "email": email,
+                "enabled": True,
+                "emailVerified": False,
+                "requiredActions": ["VERIFY_EMAIL", "UPDATE_PASSWORD", "webauthn-register-passwordless"],
+            },
+            headers={"Authorization": f"Bearer {self.admin_token()}"},
+            timeout=20,
+        )
+        if response.status_code >= 400 or not response.headers.get("Location"):
+            raise UpstreamError(f"Unable to create Keycloak user: {response.text}")
+        user_id = response.headers["Location"].rstrip("/").rsplit("/", 1)[-1]
+        role_payload = self.request(
+            "GET", f"/realms/{realm_path}/roles/{quote(role, safe='')}"
+        )
+        self.request(
+            "POST",
+            f"/realms/{realm_path}/users/{user_id}/role-mappings/realm",
+            [role_payload],
+        )
+        self.request(
+            "PUT",
+            f"/realms/{realm_path}/users/{user_id}/execute-actions-email"
+            f"?redirect_uri={quote(redirect_uri, safe='')}",
+            ["VERIFY_EMAIL", "UPDATE_PASSWORD", "webauthn-register-passwordless"],
+        )
+
+    def update_user(self, realm: str, user_id: str, enabled: bool) -> None:
+        self.request(
+            "PUT",
+            f"/realms/{quote(realm, safe='')}/users/{quote(user_id, safe='')}",
+            {"enabled": enabled},
+        )
+
+    def delete_user(self, realm: str, user_id: str) -> None:
+        self.request(
+            "DELETE",
+            f"/realms/{quote(realm, safe='')}/users/{quote(user_id, safe='')}",
+        )
+
+    def delete_bff_client(self, realm: str, name: str) -> None:
+        client_id = f"ztnaas-bff-{name}"
+        clients = self.request(
+            "GET",
+            f"/realms/{quote(realm, safe='')}/clients?clientId={quote(client_id, safe='')}",
+        ) or []
+        for client in clients:
+            self.request(
+                "DELETE",
+                f"/realms/{quote(realm, safe='')}/clients/{client['id']}",
+            )
+
+    def create_bff_client(self, realm: str, name: str, redirect_uri: str) -> tuple[str, str]:
+        client_id = f"ztnaas-bff-{name}"
+        self.request("POST", f"/realms/{quote(realm, safe='')}/clients", {
+            "clientId": client_id,
+            "name": name,
+            "enabled": True,
+            "protocol": "openid-connect",
+            "publicClient": False,
+            "standardFlowEnabled": True,
+            "redirectUris": [redirect_uri],
+            "webOrigins": [redirect_uri.rsplit("/", 1)[0]],
+        })
+        clients = self.request(
+            "GET",
+            f"/realms/{quote(realm, safe='')}/clients?clientId={quote(client_id, safe='')}",
+        ) or []
+        if len(clients) != 1 or not clients[0].get("secret"):
+            raise UpstreamError("Unable to retrieve Keycloak BFF client secret")
+        return client_id, clients[0]["secret"]
+
+
+class CloudflareClient:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.headers = {
+            "Authorization": f"Bearer {settings.cloudflare_api_token}",
+            "Content-Type": "application/json",
+        }
+
+    def create_cname(self, hostname: str, target: str) -> str:
+        response = httpx.post(
+            "https://api.cloudflare.com/client/v4/zones/"
+            f"{self.settings.cloudflare_zone_id}/dns_records",
+            headers=self.headers,
+            json={
+                "type": "CNAME",
+                "name": hostname,
+                "content": target,
+                "ttl": 1,
+                "proxied": True,
+            },
+            timeout=20,
+        )
+        body = response.json()
+        if response.status_code >= 400 or not body.get("success"):
+            raise UpstreamError(f"Cloudflare DNS create failed: {response.text}")
+        return str(body["result"]["id"])
+
+    def delete_records(self, hostname: str) -> None:
+        response = httpx.get(
+            "https://api.cloudflare.com/client/v4/zones/"
+            f"{self.settings.cloudflare_zone_id}/dns_records",
+            headers=self.headers,
+            params={"type": "CNAME", "name": hostname},
+            timeout=20,
+        )
+        body = response.json()
+        if response.status_code >= 400 or not body.get("success"):
+            raise UpstreamError(f"Cloudflare DNS lookup failed: {response.text}")
+        for record in body.get("result", []):
+            httpx.delete(
+                "https://api.cloudflare.com/client/v4/zones/"
+                f"{self.settings.cloudflare_zone_id}/dns_records/{record['id']}",
+                headers=self.headers,
+                timeout=20,
+            ).raise_for_status()
+
+
+class StepCaClient:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def root_fingerprint(self) -> str:
+        return self.settings.step_ca_fingerprint
+
+    def realm_ca_certificate(self) -> str:
+        response = httpx.get(f"{self.settings.step_ca_url}/roots.pem", timeout=20)
+        if response.status_code >= 400:
+            raise UpstreamError(f"Unable to fetch step-ca roots: {response.text}")
+        return response.text
+
+    def issue_jwt(self, common_name: str) -> str:
+        password_path = Path(self.settings.jwk_provisioner_password)
+        if not password_path.is_file():
+            raise UpstreamError("JWK provisioner password Secret is not mounted")
+        response = httpx.get(
+            f"{self.settings.step_ca_url}/provisioners/"
+            f"{self.settings.jwk_kid}/encrypted-key",
+            timeout=20,
+        )
+        if response.status_code >= 400:
+            raise UpstreamError(
+                f"Unable to fetch JWK provisioner key: {response.text}"
+            )
+        encrypted_key = response.json().get("key")
+        if not isinstance(encrypted_key, str) or not encrypted_key.strip():
+            raise UpstreamError("step-ca returned an invalid JWK provisioner key")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as key_file:
+            key_file.write(encrypted_key)
+            key_file.flush()
+            Path(key_file.name).chmod(0o600)
+            result = subprocess.run(
+                [
+                    "step", "crypto", "jwt", "sign",
+                    "--key", key_file.name,
+                    "--password-file", str(password_path),
+                    "--iss", "cert-manager",
+                    "--sub", common_name,
+                    "--aud", "https://localhost/1.0/sign",
+                    "--exp", str(int(__import__("time").time()) + 300),
+                ],
+                input=json.dumps({"sans": [common_name]}),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        if result.returncode:
+            raise UpstreamError("Unable to sign step-ca certificate token")
+        return result.stdout.strip()
