@@ -92,6 +92,23 @@ def replace_initial_node(environment: dict[str, str]) -> None:
     )
 
 
+def replace_ssm_activations(
+    environment: dict[str, str],
+    node_count: int,
+) -> None:
+    command = [
+        "terraform",
+        "apply",
+        "-auto-approve",
+        f"-target=aws_ssm_activation.node",
+    ]
+    command.extend(
+        f"-replace=aws_ssm_activation.node[{index}]"
+        for index in range(node_count)
+    )
+    run(command, cwd=TERRAFORM_DIR, environment=environment)
+
+
 def main() -> None:
     configure_logging()
     stage = os.environ.get("STAGE", "staging")
@@ -107,6 +124,7 @@ def main() -> None:
     run(["terraform", "init", "-upgrade"], cwd=TERRAFORM_DIR, environment=environment)
 
     apply_targets(environment, CONTROL_TARGETS)
+    replace_ssm_activations(environment, desired)
 
     bootstrap_environment = environment | {
         "TF_VAR_server_count": "1",

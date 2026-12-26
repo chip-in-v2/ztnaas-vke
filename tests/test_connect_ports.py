@@ -142,6 +142,45 @@ class ConnectPortsTests(unittest.TestCase):
         stop_stale_process.assert_called_once_with(456)
         pid_file.unlink.assert_called_once_with(missing_ok=True)
 
+    @patch.object(CONNECT_PORTS, "session_start_error_since", return_value="TargetNotConnected")
+    @patch.object(CONNECT_PORTS, "wait_for_kubernetes_api")
+    @patch.object(CONNECT_PORTS.subprocess, "Popen")
+    @patch.object(
+        CONNECT_PORTS,
+        "resolve_ssm_instance_id",
+        side_effect=["mi-test", "mi-test"],
+    )
+    @patch.object(CONNECT_PORTS.time, "sleep")
+    def test_retries_target_disconnection_during_session_start(
+        self,
+        _sleep,
+        _resolve_ssm_instance_id,
+        popen,
+        wait_for_kubernetes_api,
+        _session_start_error,
+    ) -> None:
+        failed = Mock(pid=111, poll=Mock(return_value=254))
+        connected = Mock(pid=222, poll=Mock(return_value=None))
+        popen.side_effect = [failed, connected]
+        wait_for_kubernetes_api.side_effect = [
+            RuntimeError("exited with code 254"),
+            None,
+        ]
+
+        with tempfile.TemporaryDirectory() as directory:
+            state_dir = Path(directory)
+            with patch.object(CONNECT_PORTS, "STATE_DIR", state_dir), patch.object(
+                CONNECT_PORTS, "PID_FILE", state_dir / "pid"
+            ), patch.object(CONNECT_PORTS, "LOG_FILE", state_dir / "log"):
+                process = CONNECT_PORTS.start_port_forward(
+                    {"AWS_REGION": "ap-northeast-1"},
+                    attempts=2,
+                    delay_seconds=0,
+                )
+
+        self.assertIs(process, connected)
+        self.assertEqual(popen.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

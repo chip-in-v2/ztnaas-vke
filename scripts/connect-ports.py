@@ -98,6 +98,80 @@ def wait_for_kubernetes_api(
     )
 
 
+def session_start_error_since(offset: int) -> str:
+    with LOG_FILE.open("rb") as log:
+        log.seek(offset)
+        return log.read().decode("utf-8", errors="replace")
+
+
+def start_port_forward(
+    environment: dict[str, str],
+    *,
+    attempts: int = 60,
+    delay_seconds: int = 10,
+) -> subprocess.Popen[bytes]:
+    for attempt in range(attempts):
+        try:
+            instance_id = resolve_ssm_instance_id(environment)
+        except RuntimeError:
+            logging.info(
+                "Waiting for the SSM agent to become online (%d/%d)",
+                attempt + 1,
+                attempts,
+            )
+            time.sleep(delay_seconds)
+            continue
+
+        with LOG_FILE.open("ab", buffering=0) as log:
+            log_offset = log.tell()
+            process = subprocess.Popen(
+                [
+                    "aws",
+                    "ssm",
+                    "start-session",
+                    "--target",
+                    instance_id,
+                    "--document-name",
+                    "AWS-StartPortForwardingSession",
+                    "--parameters",
+                    '{"portNumber":["6443"],"localPortNumber":["6443"]}',
+                ],
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        try:
+            wait_for_kubernetes_api(process)
+            return process
+        except RuntimeError:
+            if process.poll() is None:
+                raise
+            session_error = session_start_error_since(log_offset)
+            transient = any(
+                marker in session_error
+                for marker in (
+                    "TargetNotConnected",
+                    "Unable to establish session connection",
+                )
+            )
+            if not transient:
+                raise
+            logging.warning(
+                "SSM agent disconnected before the tunnel was established; "
+                "retrying (%d/%d)",
+                attempt + 1,
+                attempts,
+            )
+            PID_FILE.unlink(missing_ok=True)
+            time.sleep(delay_seconds)
+    raise RuntimeError(
+        f"Timed out waiting for the SSM agent to accept a port-forward session; "
+        f"see {LOG_FILE}"
+    )
+
+
 def main() -> None:
     configure_logging()
     STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -122,36 +196,7 @@ def main() -> None:
         )
     )
     environment = os.environ.copy() if has_assumed_role else assume_role_environment()
-    instance_id = ""
-    for attempt in range(60):
-        try:
-            instance_id = resolve_ssm_instance_id(environment)
-            break
-        except RuntimeError:
-            logging.info("Waiting for the SSM agent to become online (%d/60)", attempt + 1)
-            time.sleep(10)
-    if not instance_id:
-        raise RuntimeError("Timed out waiting for the SSM agent to become online")
-    with LOG_FILE.open("ab", buffering=0) as log:
-        process = subprocess.Popen(
-            [
-                "aws",
-                "ssm",
-                "start-session",
-                "--target",
-                instance_id,
-                "--document-name",
-                "AWS-StartPortForwardingSession",
-                "--parameters",
-                '{"portNumber":["6443"],"localPortNumber":["6443"]}',
-            ],
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    wait_for_kubernetes_api(process)
+    process = start_port_forward(environment)
     PID_FILE.write_text(f"{process.pid}\n", encoding="ascii")
     PID_FILE.chmod(0o600)
     logging.info("SSM port forwarding started with PID %d", process.pid)

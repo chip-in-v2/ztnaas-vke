@@ -121,7 +121,7 @@ vector でログとメトリックスを集めて稼働監視を行う。
 - vector は containerd、k3sデーモンを含むOSレベルのログ、Tetragon のログ、各コンテナのログを収集する
 - ログを出力するデーモン、コンテナはできる限り JSON フォーマットのログを出力するように設定する
 - grafana のダッシュボードには各種ログを俯瞰できるものを掲載する
-- grafana には admin ユーザを環境変数で指定したパスワードで登録しておく
+- grafana、Keycloak、Argo CD の admin パスワードは Kubernetes の `initial-admin-secret` としてランダム生成し、Codespaces Secrets に保存しない
 - 各ワークロード固有のメトリックスやログの収集・解析・発報に関する vector, greptimedb, grafana の設定情報は Helmチャートの ConfigMap から収集され、コントローラによって動的に構成される
 
 #### 可視化とアラート

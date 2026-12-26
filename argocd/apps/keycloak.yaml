@@ -16,8 +16,8 @@ spec:
       values: |
         auth:
           adminUser: admin
-          existingSecret: keycloak-admin
-          passwordSecretKey: admin-password
+          existingSecret: initial-admin-secret
+          passwordSecretKey: password
         production: true
         proxyHeaders: xforwarded
         httpRelativePath: /auth
@@ -28,7 +28,7 @@ spec:
           auth:
             username: keycloak
             database: keycloak
-            existingSecret: keycloak-admin
+            existingSecret: keycloak-db
             secretKeys:
               userPasswordKey: password
           primary:

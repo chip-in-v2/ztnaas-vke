@@ -110,6 +110,192 @@ class CiliumInstallTests(unittest.TestCase):
         command_run.assert_not_called()
 
 
+class ArgoCdBootstrapTests(unittest.TestCase):
+    @patch.object(INSTALL_INFRA_APPS, "run")
+    @patch.object(INSTALL_INFRA_APPS, "apply_yaml")
+    def test_staging_app_of_apps_tracks_develop(
+        self,
+        apply_yaml,
+        _command_run,
+    ) -> None:
+        with patch.dict(INSTALL_INFRA_APPS.os.environ, {"STAGE": "staging"}, clear=True):
+            INSTALL_INFRA_APPS.install_argocd({})
+
+        application = yaml.safe_load(apply_yaml.call_args.args[0])
+        self.assertEqual(
+            application["spec"]["source"]["targetRevision"],
+            "develop",
+        )
+
+    @patch.object(INSTALL_INFRA_APPS, "run")
+    @patch.object(INSTALL_INFRA_APPS, "apply_yaml")
+    def test_production_app_of_apps_tracks_main(
+        self,
+        apply_yaml,
+        _command_run,
+    ) -> None:
+        with patch.dict(INSTALL_INFRA_APPS.os.environ, {"STAGE": "production"}, clear=True):
+            INSTALL_INFRA_APPS.install_argocd({})
+
+        application = yaml.safe_load(apply_yaml.call_args.args[0])
+        self.assertEqual(
+            application["spec"]["source"]["targetRevision"],
+            "main",
+        )
+
+
+class InitialAdminSecretTests(unittest.TestCase):
+    @patch.object(INSTALL_INFRA_APPS, "create_secret")
+    @patch.object(INSTALL_INFRA_APPS, "read_secret_value", return_value="existing-password")
+    def test_reuses_existing_random_admin_password(
+        self,
+        _read_secret_value,
+        create_secret,
+    ) -> None:
+        password = INSTALL_INFRA_APPS.ensure_random_password(
+            "observability",
+            {},
+        )
+
+        self.assertEqual(password, "existing-password")
+        create_secret.assert_called_once_with(
+            "initial-admin-secret",
+            "observability",
+            {"username": "admin", "password": "existing-password"},
+            {},
+        )
+
+    @patch.object(INSTALL_INFRA_APPS.secrets, "token_urlsafe", return_value="generated-password")
+    @patch.object(INSTALL_INFRA_APPS, "create_secret")
+    @patch.object(INSTALL_INFRA_APPS, "read_secret_value", return_value=None)
+    def test_generates_admin_password_in_kubernetes(
+        self,
+        _read_secret_value,
+        create_secret,
+        token_urlsafe,
+    ) -> None:
+        password = INSTALL_INFRA_APPS.ensure_random_password(
+            "observability",
+            {},
+        )
+
+        self.assertEqual(password, "generated-password")
+        token_urlsafe.assert_called_once_with(32)
+        create_secret.assert_called_once_with(
+            "initial-admin-secret",
+            "observability",
+            {"username": "admin", "password": "generated-password"},
+            {},
+        )
+
+    @patch.object(INSTALL_INFRA_APPS, "create_secret")
+    @patch.object(INSTALL_INFRA_APPS, "ensure_random_password", return_value="keycloak-password")
+    @patch.object(
+        INSTALL_INFRA_APPS,
+        "ensure_secret_password",
+        side_effect=[
+            "database-password",
+            "manager-password",
+            "manager-postgres-password",
+        ],
+    )
+    @patch.object(INSTALL_INFRA_APPS, "ensure_namespace")
+    def test_keycloak_admin_password_is_not_read_from_codespaces(
+        self,
+        _ensure_namespace,
+        ensure_secret_password,
+        ensure_random_password,
+        create_secret,
+    ) -> None:
+        environment = {
+            "JWK_PROVISIONER_PASSWORD": "jwk-password",
+            "ZONE": "example.com",
+            "CLOUDFLARE_ACCESS_TOKEN": "cloudflare-token",
+            "STEP_CA_URL": "https://ca.example.com",
+            "STEP_CA_FINGERPRINT": "fingerprint",
+            "JWK_KID": "kid",
+        }
+        with patch.dict(INSTALL_INFRA_APPS.os.environ, environment, clear=True), patch.object(
+            INSTALL_INFRA_APPS,
+            "resolve_cloudflare_zone_id",
+            return_value="zone-id",
+        ):
+            INSTALL_INFRA_APPS.configure_manager_secrets({})
+
+        self.assertEqual(
+            ensure_secret_password.call_args_list,
+            [
+                unittest.mock.call(
+                    "keycloak-db",
+                    "identity",
+                    "password",
+                    {},
+                    disallowed={"keycloak-password"},
+                    fallback=("keycloak-admin", "password"),
+                ),
+                unittest.mock.call("manager-db", "manager", "password", {}),
+                unittest.mock.call(
+                    "manager-db",
+                    "manager",
+                    "postgres-password",
+                    {},
+                    disallowed={"manager-password"},
+                ),
+            ],
+        )
+        ensure_random_password.assert_called_once_with(
+            "identity",
+            {},
+            fallback=("keycloak-admin", "admin-password"),
+        )
+        create_secret.assert_any_call(
+            "initial-admin-secret",
+            "spn",
+            {"username": "admin", "password": "keycloak-password"},
+            {},
+        )
+
+    @patch.object(INSTALL_INFRA_APPS.time, "sleep")
+    @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
+    def test_apply_retries_kubernetes_api_timeout(
+        self,
+        subprocess_run,
+        sleep,
+    ) -> None:
+        subprocess_run.side_effect = [
+            Mock(
+                returncode=1,
+                stderr="TLS handshake timeout",
+                stdout="",
+            ),
+            Mock(returncode=0, stderr="", stdout="secret configured"),
+        ]
+
+        INSTALL_INFRA_APPS.apply_yaml("kind: Secret\n", {}, attempts=2)
+
+        self.assertEqual(subprocess_run.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    @patch.object(INSTALL_INFRA_APPS.time, "sleep")
+    @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
+    def test_apply_does_not_retry_validation_errors(
+        self,
+        subprocess_run,
+        sleep,
+    ) -> None:
+        subprocess_run.return_value = Mock(
+            returncode=1,
+            stderr="Secret is invalid: metadata.name is required",
+            stdout="",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "kubectl apply failed"):
+            INSTALL_INFRA_APPS.apply_yaml("kind: Secret\n", {}, attempts=2)
+
+        subprocess_run.assert_called_once()
+        sleep.assert_not_called()
+
+
 class ArgoCdApplicationTests(unittest.TestCase):
     @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
     def test_wait_for_application_accepts_synced_healthy_status(
@@ -155,6 +341,42 @@ class ArgoCdApplicationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "app path does not exist"):
             INSTALL_INFRA_APPS.wait_for_argocd_application("ztnaas-infra", {})
+
+    @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
+    def test_wait_reports_child_missing_from_parent_revision(
+        self,
+        subprocess_run,
+    ) -> None:
+        subprocess_run.side_effect = [
+            Mock(
+                returncode=1,
+                stdout="",
+                stderr=(
+                    'Error from server (NotFound): applications.argoproj.io '
+                    '"step-issuer" not found'
+                ),
+            ),
+            Mock(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "status": {
+                            "sync": {
+                                "revision": "067d4a417781639b052b4e72a4837d8fd5b03dc6"
+                            }
+                        }
+                    }
+                ),
+                stderr="",
+            ),
+        ]
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "step-issuer is not present in revision "
+            "067d4a417781639b052b4e72a4837d8fd5b03dc6",
+        ):
+            INSTALL_INFRA_APPS.wait_for_argocd_application("step-issuer", {})
 
 
 class SpnBootstrapTests(unittest.TestCase):

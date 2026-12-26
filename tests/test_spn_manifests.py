@@ -59,6 +59,32 @@ class SpnManifestTests(unittest.TestCase):
             {"deployments", "services", "certificates", "secrets"},
         )
 
+    def test_management_consoles_use_unified_admin_secret(self) -> None:
+        grafana = yaml.safe_load(
+            (ROOT / "argocd/apps/grafana.yaml").read_text(encoding="utf-8")
+        )
+        keycloak = yaml.safe_load(
+            (ROOT / "argocd/apps/keycloak.yaml").read_text(encoding="utf-8")
+        )
+        manager = next(
+            document
+            for document in self.documents("k8s/manager/resources.yaml")
+            if document.get("kind") == "Deployment"
+        )
+
+        grafana_values = grafana["spec"]["source"]["helm"]["values"]
+        keycloak_values = keycloak["spec"]["source"]["helm"]["values"]
+        manager_environment = {
+            variable["name"]: variable
+            for variable in manager["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        self.assertIn("existingSecret: initial-admin-secret", grafana_values)
+        self.assertIn("existingSecret: initial-admin-secret", keycloak_values)
+        self.assertEqual(
+            manager_environment["KEYCLOAK_ADMIN_PASSWORD"]["valueFrom"]["secretKeyRef"],
+            {"name": "initial-admin-secret", "key": "password"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,6 @@ class CommonEnvironmentTests(unittest.TestCase):
             "AWS_REGION": "ap-northeast-1",
             "CLOUDFLARE_ACCOUNT_ID": "account-id",
             "CLOUDFLARE_ACCESS_TOKEN": "cloudflare-token",
-            "GRAFANA_ADMIN_PASSWORD": "grafana-password",
             "STEP_CA_URL": "https://ca.example.com",
             "STEP_CA_FINGERPRINT": "fingerprint",
             "TF_VAR_vultr_region": "",

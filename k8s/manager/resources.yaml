@@ -76,8 +76,8 @@ spec:
             - name: KEYCLOAK_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: keycloak-admin
-                  key: admin-password
+                  name: initial-admin-secret
+                  key: password
             - name: OIDC_ISSUER
               valueFrom:
                 secretKeyRef:

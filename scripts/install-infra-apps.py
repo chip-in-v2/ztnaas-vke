@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import secrets
 import subprocess
 import time
 import urllib.request
@@ -47,6 +48,7 @@ KUBECONFIG = Path.home() / ".kube" / "config"
 ARGOCD_CHART_VERSION = "10.20.12"
 CILIUM_CHART_VERSION = "1.20.6"
 GATEWAY_API_VERSION = "v1.7.1"
+INITIAL_ADMIN_SECRET = "initial-admin-secret"
 
 
 def fetch_kubeconfig(aws_environment: dict[str, str]) -> None:
@@ -125,17 +127,44 @@ def ensure_namespace(name: str, environment: dict[str, str]) -> None:
     apply_yaml(output, environment)
 
 
-def apply_yaml(document: str, environment: dict[str, str]) -> None:
-    result = subprocess.run(
-        ["kubectl", "apply", "-f", "-"],
-        input=document,
-        text=True,
-        env=environment,
-        capture_output=True,
-        check=False,
-    )
-    if result.returncode:
-        raise RuntimeError(f"kubectl apply failed: {result.stderr.strip()}")
+def apply_yaml(
+    document: str,
+    environment: dict[str, str],
+    *,
+    attempts: int = 5,
+) -> None:
+    result: subprocess.CompletedProcess[str] | None = None
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run(
+            ["kubectl", "apply", "-f", "-"],
+            input=document,
+            text=True,
+            env=environment,
+            capture_output=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            break
+        error = result.stderr.strip()
+        transient = any(
+            marker in error
+            for marker in (
+                "context deadline exceeded",
+                "Client.Timeout",
+                "TLS handshake timeout",
+                "Unable to connect to the server",
+                "websocket: close sent",
+            )
+        )
+        if not transient or attempt == attempts:
+            raise RuntimeError(f"kubectl apply failed: {error}")
+        logging.warning(
+            "Kubernetes API request timed out; retrying apply (%d/%d)",
+            attempt + 1,
+            attempts,
+        )
+        time.sleep(min(2 ** (attempt - 1), 8))
+    assert result is not None
     logging.info("%s", result.stdout.strip())
 
 
@@ -153,6 +182,91 @@ def create_secret(
         "stringData": values,
     }
     apply_yaml(yaml.safe_dump(secret, sort_keys=False), environment)
+
+
+def read_secret_value(
+    name: str,
+    namespace: str,
+    key: str,
+    environment: dict[str, str],
+) -> str | None:
+    result = subprocess.run(
+        [
+            "kubectl",
+            "get",
+            "secret",
+            name,
+            f"--namespace={namespace}",
+            "--output",
+            "json",
+        ],
+        env=environment,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        return None
+    data = json.loads(result.stdout).get("data", {})
+    encoded = data.get(key)
+    if not encoded:
+        return None
+    return base64.b64decode(encoded).decode("utf-8")
+
+
+def ensure_random_password(
+    namespace: str,
+    environment: dict[str, str],
+    *,
+    username: str = "admin",
+    extra: dict[str, str] | None = None,
+    fallback: tuple[str, str] | None = None,
+) -> str:
+    password = read_secret_value(
+        INITIAL_ADMIN_SECRET,
+        namespace,
+        "password",
+        environment,
+    )
+    if password is None and fallback is not None:
+        password = read_secret_value(
+            fallback[0],
+            namespace,
+            fallback[1],
+            environment,
+        )
+    password = password or secrets.token_urlsafe(32)
+    values = {"username": username, "password": password}
+    values.update(extra or {})
+    create_secret(INITIAL_ADMIN_SECRET, namespace, values, environment)
+    return password
+
+
+def ensure_secret_password(
+    name: str,
+    namespace: str,
+    key: str,
+    environment: dict[str, str],
+    *,
+    disallowed: set[str] | None = None,
+    fallback: tuple[str, str] | None = None,
+) -> str:
+    password = read_secret_value(name, namespace, key, environment)
+    if password is None and fallback is not None:
+        password = read_secret_value(
+            fallback[0],
+            namespace,
+            fallback[1],
+            environment,
+        )
+        if password is not None:
+            create_secret(name, namespace, {key: password}, environment)
+    if password is None or (disallowed and password in disallowed):
+        password = secrets.token_urlsafe(32)
+        while disallowed and password in disallowed:
+            password = secrets.token_urlsafe(32)
+        create_secret(name, namespace, {key: password}, environment)
+    return password
 
 
 def install_cilium(environment: dict[str, str]) -> None:
@@ -230,38 +344,66 @@ def install_argocd(environment: dict[str, str]) -> None:
         environment=environment,
     )
     for manifest in ("project.yaml", "app-of-apps.yaml"):
-        run(
-            [
-                "kubectl",
-                "apply",
-                "--filename",
-                str(ROOT / "argocd" / "bootstrap" / manifest),
-            ],
-            environment=environment,
-        )
+        path = ROOT / "argocd" / "bootstrap" / manifest
+        if manifest == "app-of-apps.yaml":
+            application = yaml.safe_load(path.read_text(encoding="utf-8"))
+            stage = os.environ.get("STAGE", "staging")
+            if stage not in {"staging", "production"}:
+                raise RuntimeError("STAGE must be either staging or production")
+            application["spec"]["source"]["targetRevision"] = (
+                "main" if stage == "production" else "develop"
+            )
+            apply_yaml(
+                yaml.safe_dump(application, sort_keys=False),
+                environment,
+            )
+        else:
+            run(
+                [
+                    "kubectl",
+                    "apply",
+                    "--filename",
+                    str(path),
+                ],
+                environment=environment,
+            )
 
 
 def configure_manager_secrets(environment: dict[str, str]) -> None:
     ensure_namespace("identity", environment)
-    keycloak_password = require_environment("KEYCLOAK_ADMIN_PASSWORD")
-    keycloak_db_password = require_environment("KEYCLOAK_DB_PASSWORD")
-    create_secret(
-        "keycloak-admin",
+    keycloak_password = ensure_random_password(
         "identity",
-        {
-            "admin-password": keycloak_password,
-            "password": keycloak_db_password,
-        },
         environment,
+        fallback=("keycloak-admin", "admin-password"),
+    )
+    keycloak_db_password = ensure_secret_password(
+        "keycloak-db",
+        "identity",
+        "password",
+        environment,
+        disallowed={keycloak_password},
+        fallback=("keycloak-admin", "password"),
     )
 
     ensure_namespace("manager", environment)
-    manager_db_password = require_environment("MANAGER_DB_PASSWORD")
+    manager_db_password = ensure_secret_password(
+        "manager-db",
+        "manager",
+        "password",
+        environment,
+    )
+    manager_db_postgres_password = ensure_secret_password(
+        "manager-db",
+        "manager",
+        "postgres-password",
+        environment,
+        disallowed={manager_db_password},
+    )
     create_secret(
         "manager-db",
         "manager",
         {
-            "postgres-password": require_environment("MANAGER_DB_POSTGRES_PASSWORD"),
+            "postgres-password": manager_db_postgres_password,
             "password": manager_db_password,
         },
         environment,
@@ -301,24 +443,49 @@ def configure_manager_secrets(environment: dict[str, str]) -> None:
         environment,
     )
     create_secret(
-        "keycloak-admin",
+        INITIAL_ADMIN_SECRET,
         "spn",
-        {"admin-password": keycloak_password},
+        {"username": "admin", "password": keycloak_password},
         environment,
     )
 
 
 def configure_secrets(environment: dict[str, str]) -> None:
     ensure_namespace("observability", environment)
-    create_secret(
-        "grafana-admin",
+    ensure_random_password(
         "observability",
-        {
-            "admin-user": "admin",
-            "admin-password": require_environment("GRAFANA_ADMIN_PASSWORD"),
-        },
         environment,
+        fallback=("grafana-admin", "admin-password"),
     )
+
+    ensure_namespace("argocd", environment)
+    if (
+        read_secret_value(
+            INITIAL_ADMIN_SECRET,
+            "argocd",
+            "password",
+            environment,
+        )
+        is None
+    ):
+        argocd_password = read_secret_value(
+            "argocd-initial-admin-secret",
+            "argocd",
+            "password",
+            environment,
+        )
+        if argocd_password is None:
+            raise RuntimeError(
+                "Argo CD initial admin password Secret is not available "
+                "after installation"
+            )
+        create_secret(
+            INITIAL_ADMIN_SECRET,
+            "argocd",
+            {"username": "admin", "password": argocd_password},
+            environment,
+        )
+
     ensure_namespace("cert-manager", environment)
     create_secret(
         "cloudflare-api-token",
@@ -370,6 +537,40 @@ def wait_for_argocd_application(
             health_status = status.get("health", {}).get("status", "")
             if sync_status == "Synced" and health_status == "Healthy":
                 return
+        elif (
+            "applications.argoproj.io" in result.stderr
+            and "not found" in result.stderr.casefold()
+            and name != "ztnaas-infra"
+        ):
+            parent = subprocess.run(
+                [
+                    "kubectl",
+                    "get",
+                    "application",
+                    "ztnaas-infra",
+                    "--namespace",
+                    "argocd",
+                    "--output",
+                    "json",
+                ],
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if parent.returncode == 0:
+                parent_revision = (
+                    json.loads(parent.stdout)
+                    .get("status", {})
+                    .get("sync", {})
+                    .get("revision", "")
+                )
+                raise RuntimeError(
+                    f"Argo CD application {name} is not present in "
+                    f"revision {parent_revision or '<unknown>'}; merge and push "
+                    f"the required argocd/apps/{name}.yaml manifest to the "
+                    "ztnaas-infra target branch"
+                )
         if time.monotonic() >= deadline:
             detail = result.stderr.strip() if result.returncode else (
                 f"sync={sync_status}, health={health_status}"

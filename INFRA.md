@@ -134,11 +134,6 @@ FLUO を使用する。（未執筆）
 JWKプロビジョナーの暗号化秘密鍵は `step-ca` の `/provisioners/{JWK_KID}/encrypted-key` からManagerが発行時に取得します。鍵本体をCodespacesへ登録する必要はなく、一時ファイルは0600で作成して署名後に削除します。
 |ZONE|システムのアプリケーションをDNS登録するゾーンゾーン配下の `-on` で終わる名前は Chip-in-v2 で使用するため、そのような名前が登録されていてはならない。|`example.com`|必須|
 |VULTR_SERVER_PLAN|Vultr のサーバのプラン名|`voc-g-8c-32gb-160s-amd`|`vc2-6c-16gb`|
-|GRAFANA_ADMIN_PASSWORD|Grafana 管理者のパスワード|ランダムな長い文字列|必須|
-|KEYCLOAK_ADMIN_PASSWORD|Keycloak管理者のパスワード|ランダムな長い文字列|必須|
-|KEYCLOAK_DB_PASSWORD|Keycloak PostgreSQLユーザーのパスワード|ランダムな長い文字列|必須|
-|MANAGER_DB_PASSWORD|SPN Manager PostgreSQLユーザーのパスワード|ランダムな長い文字列|必須|
-|MANAGER_DB_POSTGRES_PASSWORD|SPN Manager PostgreSQL管理者のパスワード|ランダムな長い文字列|必須|
 |CONSOLE_PASSWORD_HASH|noVNC緊急ログイン用の`core`ユーザーパスワードのSHA-512-cryptハッシュ。平文パスワードを登録しない|`$6$...`|任意|
 |ACME_EMAIL|証明書発行通知に使用するメールアドレス|`admin@example.com`|`admin@chip-in.net`|
 
@@ -188,6 +183,8 @@ terraform で Flatcar Container Linux を Vultr VPS で構築し、k3s をイン
 SSM Run Command で `~/.kube/config` を取得した上で、Cilium、Argo CD、App of Apps と各種マニフェストを適用します。
 kubectl には SSM Agent 経由でアクセスします。
 
+`STAGE=staging` の場合、App of Apps の `targetRevision` は `develop`、`STAGE=production` の場合は `main` に設定して適用します。[argocd/bootstrap/app-of-apps.yaml](./argocd/bootstrap/app-of-apps.yaml) の既定値は本番環境の安全側として `main` を維持しています。
+
 ```bash
 ./scripts/install-infra-apps.py
 ```
@@ -196,7 +193,11 @@ kubectl には SSM Agent 経由でアクセスします。
 1. 初期ノードからkubeconfigをSSM Run Commandで取得し、`~/.kube/config` に保存
 2. Ciliumをネットワーク初期化用にHelmで導入し、同じHelm定義をArgo CDへ引き継ぐ
 3. Argo CD を導入し、AppProjectとApp of Appsを適用
-4. Grafana管理者Secret、Cloudflare API token Secret、環境別ACME ClusterIssuerを作成
+4. Argo CD、Grafana、Keycloakの管理者パスワードをKubernetesの `initial-admin-secret`、データベースパスワードを `keycloak-db` / `manager-db` に登録・保存し、Cloudflare API token Secret、環境別ACME ClusterIssuerを作成
+
+管理者パスワードはCodespaces Secretsから受け取らず、`install-infra-apps.py` がKubernetes Secretとしてランダム生成します。Secretが既に存在する場合は値を維持するため、再実行してもパスワードは変更されません。Argo CDはチャートが生成する内部用 `argocd-initial-admin-secret` の値を、同一namespaceの `initial-admin-secret` へ複製します。
+
+Keycloak PostgreSQL、Manager PostgreSQLのアプリユーザ、Manager PostgreSQLの `postgres` 管理ユーザも、CodespacesではなくKubernetes Secret内で別々にランダム生成します。Keycloak DBは `identity/keycloak-db`、Manager DBは `manager/manager-db` を使用し、既存Secretがある場合は値を保持します。管理者パスワードとは異なる値が生成されます。
 
 適用後は ArgoCD が Cilium / cert-manager / step-issuer / Tetragon / FLUO / GreptimeDB / Vector / Grafana / Keycloak / Manager PostgreSQL / SPN core / Manager API とWebダッシュボードを自動デプロイします。ManagerイメージはFastAPIとReact + TypeScript + Viteのマルチステージビルドです。npmの依存バージョンは固定し、lifecycle scriptは実行しません。進捗は以下で確認できます。
 
@@ -260,12 +261,23 @@ Codespaces から SSM Agent で Kubernetes API へトンネル接続し、Argo C
 |Argo CD|8080|`service/argocd-server:80`|
 |Grafana|3000|`service/grafana:80`|
 
-Argo CD の初期管理者パスワードは次で確認できます。Grafana は環境変数 `GRAFANA_ADMIN_PASSWORD` で設定したパスワードを使用します。
+管理コンソールのユーザ名と初期パスワードは、それぞれのnamespaceの `initial-admin-secret` から確認できます。
 
 ```bash
-kubectl -n argocd get secret argocd-initial-admin-secret \
-  -o jsonpath='{.data.password}' | base64 --decode
+# Argo CD
+kubectl -n argocd get secret initial-admin-secret -o jsonpath='{.data.username}' | base64 --decode; echo
+kubectl -n argocd get secret initial-admin-secret -o jsonpath='{.data.password}' | base64 --decode; echo
+
+# Grafana
+kubectl -n observability get secret initial-admin-secret -o jsonpath='{.data.username}' | base64 --decode; echo
+kubectl -n observability get secret initial-admin-secret -o jsonpath='{.data.password}' | base64 --decode; echo
+
+# Keycloak
+kubectl -n identity get secret initial-admin-secret -o jsonpath='{.data.username}' | base64 --decode; echo
+kubectl -n identity get secret initial-admin-secret -o jsonpath='{.data.password}' | base64 --decode; echo
 ```
+
+いずれの管理ユーザ名も `admin` です。Secret名はnamespace単位で同名に統一されており、値はnamespace間で共有されません（Manager用のKeycloak管理者Secretのみ `identity` から `spn` へ複製されます）。
 
 転送を終了する場合は、UI用ポート転送とSSMトンネルをまとめて停止します。
 

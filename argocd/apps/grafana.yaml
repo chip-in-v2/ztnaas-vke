@@ -15,9 +15,9 @@ spec:
       releaseName: grafana
       values: |
         admin:
-          existingSecret: grafana-admin
-          userKey: admin-user
-          passwordKey: admin-password
+          existingSecret: initial-admin-secret
+          userKey: username
+          passwordKey: password
         persistence:
           enabled: true
           size: 10Gi

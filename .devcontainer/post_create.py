@@ -19,7 +19,6 @@ TF_VARIABLES = {
     "AWS_REGION": ("aws_region", None),
     "CLOUDFLARE_ACCOUNT_ID": ("cloudflare_account_id", None),
     "CLOUDFLARE_ACCESS_TOKEN": ("cloudflare_access_token", None),
-    "GRAFANA_ADMIN_PASSWORD": ("grafana_admin_password", None),
     "STEP_CA_URL": ("step_ca_url", None),
     "STEP_CA_FINGERPRINT": ("step_ca_fingerprint", None),
     "STAGE": ("stage", None),

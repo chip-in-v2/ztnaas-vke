@@ -105,12 +105,6 @@ variable "step_ca_fingerprint" {
   sensitive   = true
 }
 
-variable "grafana_admin_password" {
-  type        = string
-  description = "Grafana admin password."
-  sensitive   = true
-}
-
 variable "ssm_sysext_url" {
   type        = string
   description = "URL of the AWS SSM Agent x86-64 system extension image."

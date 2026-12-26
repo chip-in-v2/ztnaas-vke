@@ -187,16 +187,14 @@ Warnings seen during tests:
 2. Commit/push the changes, then run the Manager image workflow or wait for the `main` push workflow:
    - `gh workflow run manager-image.yml`
 3. Ensure these Codespaces Secrets exist:
-   - `KEYCLOAK_ADMIN_PASSWORD`
-   - `KEYCLOAK_DB_PASSWORD`
-   - `MANAGER_DB_PASSWORD`
-   - `MANAGER_DB_POSTGRES_PASSWORD`
    - `JWK_KID`
    - `JWK_PROVISIONER_PASSWORD`
    - `STEP_CA_URL`
    - `STEP_CA_FINGERPRINT`
-   - existing ZTNaaS variables: `ZONE`, Cloudflare, AWS, Grafana, etc.
+   - existing ZTNaaS variables: `ZONE`, Cloudflare, AWS, etc.
 4. Run `./scripts/install-infra-apps.py` with a valid six-digit MFA code.
+   - `STAGE=staging` tracks the `develop` branch in Argo CD.
+   - `STAGE=production` tracks the `main` branch in Argo CD.
 5. Verify Argo CD reaches Healthy for:
    - step-issuer
    - keycloak
@@ -204,6 +202,8 @@ Warnings seen during tests:
    - spn
    - manager
 6. Verify Manager Pod image pull and startup, then check `/healthz` and `/docs` through the public hostname.
+
+Argo CD, Grafana, and Keycloak administrator passwords are generated and persisted as Kubernetes `initial-admin-secret` resources; they are not Codespaces Secrets.
 
 ### Live-cluster checks not yet run
 

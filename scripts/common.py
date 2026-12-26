@@ -96,9 +96,6 @@ def terraform_environment(extra: dict[str, str] | None = None) -> dict[str, str]
             "TF_VAR_cloudflare_access_token": require_environment(
                 "CLOUDFLARE_ACCESS_TOKEN"
             ),
-            "TF_VAR_grafana_admin_password": require_environment(
-                "GRAFANA_ADMIN_PASSWORD"
-            ),
             "TF_VAR_step_ca_url": require_environment("STEP_CA_URL"),
             "TF_VAR_step_ca_fingerprint": require_environment(
                 "STEP_CA_FINGERPRINT"
