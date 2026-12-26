@@ -411,6 +411,17 @@ class SpnBootstrapTests(unittest.TestCase):
         self.assertEqual(realm["hubs"][0]["serverPort"], 4433)
         self.assertIn("BEGIN PRIVATE KEY", realm["deviceIdSigningKey"])
         self.assertIn("BEGIN PUBLIC KEY", realm["deviceIdVerificationKey"])
+        upstreams = [
+            rule["action"]["upstream"]
+            for rule in realm["routingChains"][0]["rules"]
+        ]
+        self.assertEqual(
+            upstreams,
+            [
+                "http://keycloak.identity.svc.cluster.local:80",
+                "http://spn-manager.spn.svc.cluster.local:80",
+            ],
+        )
 
 
 class CertificateIssuerTests(unittest.TestCase):

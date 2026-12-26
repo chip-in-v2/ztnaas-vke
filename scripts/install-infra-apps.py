@@ -688,14 +688,18 @@ def new_master_realm(zone: str) -> dict:
                         ),
                         "action": {
                             "type": "proxy",
-                            "upstream": "http://keycloak.identity.svc.cluster.local",
+                            "upstream": (
+                                "http://keycloak.identity.svc.cluster.local:80"
+                            ),
                         },
                     },
                     {
                         "match": f"hostname.equals('spn-manager.{manager_zone}')",
                         "action": {
                             "type": "proxy",
-                            "upstream": "http://spn-manager.spn.svc.cluster.local",
+                            "upstream": (
+                                "http://spn-manager.spn.svc.cluster.local:80"
+                            ),
                         },
                     }
                 ],
@@ -739,6 +743,27 @@ def configure_spn_inventory(environment: dict[str, str]) -> None:
     else:
         realm = new_master_realm(zone)
         config = {"realms": [realm]}
+
+    manager_zone = f"master-on.{zone}"
+    manager_route = next(
+        (
+            chain
+            for chain in realm.get("routingChains", [])
+            if chain.get("name") == "spn-manager-route"
+        ),
+        None,
+    )
+    if manager_route is not None:
+        for rule in manager_route.get("rules", []):
+            action = rule.get("action", {})
+            if action.get("type") == "proxy":
+                match = rule.get("match", "")
+                if f"hostname.equals('spn-manager.{manager_zone}')" in match:
+                    action["upstream"] = (
+                        "http://keycloak.identity.svc.cluster.local:80"
+                        if "starts_with('/auth')" in match
+                        else "http://spn-manager.spn.svc.cluster.local:80"
+                    )
 
     with urllib.request.urlopen(
         f"{require_environment('STEP_CA_URL').rstrip('/')}/roots.pem",
