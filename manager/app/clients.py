@@ -216,9 +216,32 @@ class KeycloakClient:
                 f"/realms/{quote(realm, safe='')}/clients",
                 self.manager_client_representation(),
             )
+        else:
+            client = clients[0]
+            desired = self.manager_client_representation()
+            update = False
+            for field in ("redirectUris", "webOrigins"):
+                if set(client.get(field, [])) != set(desired[field]):
+                    client[field] = desired[field]
+                    update = True
+            attributes = client.setdefault("attributes", {})
+            for field in (
+                "pkce.code.challenge.method",
+                "post.logout.redirect.uris",
+            ):
+                if attributes.get(field) != desired["attributes"][field]:
+                    attributes[field] = desired["attributes"][field]
+                    update = True
+            if update:
+                self.request(
+                    "PUT",
+                    f"/realms/{quote(realm, safe='')}/clients/{client['id']}",
+                    client,
+                )
 
     def manager_client_representation(self) -> dict[str, Any]:
         redirect_uri = f"{self.settings.public_url}/callback"
+        logout_uri = f"{self.settings.public_url}/"
         return {
             "clientId": self.settings.oidc_audience,
             "name": "ZTNaaS Manager",
@@ -227,10 +250,11 @@ class KeycloakClient:
             "publicClient": True,
             "standardFlowEnabled": True,
             "directAccessGrantsEnabled": False,
-            "redirectUris": [redirect_uri],
+            "redirectUris": [redirect_uri, logout_uri],
             "webOrigins": [self.settings.public_url],
             "attributes": {
                 "pkce.code.challenge.method": "S256",
+                "post.logout.redirect.uris": logout_uri,
             },
             "protocolMappers": [
                 {

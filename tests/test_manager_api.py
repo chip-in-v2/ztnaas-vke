@@ -319,6 +319,41 @@ class ManagerApiTests(unittest.TestCase):
         self.assertEqual(response.json()["client_id"], "ztnaas-manager")
         keycloak.return_value.ensure_manager_client.assert_called_once_with("master")
 
+    @patch("manager.app.clients.KeycloakClient.request")
+    def test_keycloak_manager_client_allows_logout_redirect(self, request) -> None:
+        from manager.app.clients import KeycloakClient
+        from manager.app.config import Settings
+
+        request.side_effect = [
+            {"realm": "master", "registrationAllowed": True},
+            [{
+                "id": "client-id",
+                "redirectUris": ["https://spn-manager.master-on.example.com/callback"],
+                "webOrigins": ["https://spn-manager.master-on.example.com"],
+                "attributes": {"pkce.code.challenge.method": "S256"},
+            }],
+            None,
+        ]
+        settings = Settings.model_validate(
+            {
+                **self.environment,
+                "MANAGER_PUBLIC_URL": "https://spn-manager.master-on.example.com",
+            }
+        )
+
+        KeycloakClient(settings).ensure_manager_client("master")
+
+        update = request.call_args_list[-1]
+        self.assertEqual(update.args[0], "PUT")
+        self.assertIn(
+            "https://spn-manager.master-on.example.com/",
+            update.args[2]["redirectUris"],
+        )
+        self.assertEqual(
+            update.args[2]["attributes"]["post.logout.redirect.uris"],
+            "https://spn-manager.master-on.example.com/",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
