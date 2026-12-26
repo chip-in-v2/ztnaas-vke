@@ -6,7 +6,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
 RUN npm run build
 
-FROM smallstep/step-cli:0.28.4 AS step-cli
+FROM smallstep/step-cli:0.28.7 AS step-cli
 
 FROM python:3.13-slim
 
