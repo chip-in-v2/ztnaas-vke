@@ -29,6 +29,12 @@ SPN Hub からサーバへの接続は SPN エージェントを経由した逆�
 - `k8s/`: クラスタ共通リソース、SPN/Gateway、Manager/Gateway、環境別証明書発行テンプレート
 - `manager/`: FastAPIとReact + TypeScript + Viteで実装したSPN Manager。Inventory、Keycloak、step-ca、Cloudflareを統合する
 
+## 検証中のSPN Gateway RC
+
+現在、TLS証明書chain対応を検証するため、stagingのSPN Gatewayは [chip-in-v2/spngw#1](https://github.com/chip-in-v2/spngw/pull/1) のRCイメージ `ghcr.io/chip-in-v2/spngw:rc-pr-1` を使用しています。
+
+PR #1 のマージ後、生成されたmain版を確認して [k8s/spn/gateway.yaml](./k8s/spn/gateway.yaml) の image を `ghcr.io/chip-in-v2/spngw:latest` へ戻してください。RCタグは更新検証用で、productionの恒久設定には使用しません。
+
 Codespacesの必須環境変数を設定した後、基本的な構築・確認・削除は次の順序で実行します。
 
 ```bash

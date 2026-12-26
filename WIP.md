@@ -251,6 +251,14 @@ Expected initial behavior:
 
 ## Suggested next session order
 
+### SPN Gateway RC verification
+
+- Staging currently deploys `ghcr.io/chip-in-v2/spngw:rc-pr-1` from chip-in-v2/spngw#1.
+- Verify that the Gateway presents the server leaf plus intermediate certificate:
+  `openssl s_client -connect spn-manager.master-on.${ZONE}:443 -servername spn-manager.master-on.${ZONE} -showcerts`.
+- After chip-in-v2/spngw#1 is merged and the main `latest` image is built, change `k8s/spn/gateway.yaml` back from `rc-pr-1` to `latest`.
+- Keep this RC override staging-only; do not use it for production.
+
 1. Restore SSM with a valid MFA code and rerun `./scripts/connect-ports.py`.
 2. Push changes and publish the Manager image with `gh workflow run manager-image.yml`.
 3. Confirm Secret read and BFF server Certificate deletion through live RBAC/cleanup checks.
