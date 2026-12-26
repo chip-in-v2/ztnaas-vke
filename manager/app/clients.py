@@ -13,7 +13,9 @@ from .config import Settings
 
 
 class UpstreamError(RuntimeError):
-    pass
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class InventoryClient:
@@ -28,7 +30,10 @@ class InventoryClient:
             timeout=20,
         )
         if response.status_code >= 400:
-            raise UpstreamError(f"Inventory returned {response.status_code}: {response.text}")
+            raise UpstreamError(
+                f"Inventory returned {response.status_code}: {response.text}",
+                response.status_code,
+            )
         return response.json() if response.content else None
 
     def create_realm(self, name: str, title: str, ca_cert: str, signing_key: str, verify_key: str) -> Any:
@@ -84,7 +89,7 @@ class InventoryClient:
                 "title": zone,
             })
         except UpstreamError as error:
-            if "400" not in str(error):
+            if error.status_code not in {400, 409, 422}:
                 raise
         self.request(
             "POST",
@@ -186,7 +191,61 @@ class KeycloakClient:
                 {"name": "TenantManager"},
                 {"name": "TenantUser"},
             ]},
+            "clients": [self.manager_client_representation()],
         })
+
+    def ensure_manager_client(self, realm: str) -> None:
+        realm_representation = self.request(
+            "GET", f"/realms/{quote(realm, safe='')}"
+        )
+        if realm == "master" and not realm_representation.get("registrationAllowed"):
+            realm_representation["registrationAllowed"] = True
+            self.request(
+                "PUT",
+                f"/realms/{quote(realm, safe='')}",
+                realm_representation,
+            )
+        clients = self.request(
+            "GET",
+            f"/realms/{quote(realm, safe='')}/clients"
+            f"?clientId={quote(self.settings.oidc_audience, safe='')}",
+        ) or []
+        if not clients:
+            self.request(
+                "POST",
+                f"/realms/{quote(realm, safe='')}/clients",
+                self.manager_client_representation(),
+            )
+
+    def manager_client_representation(self) -> dict[str, Any]:
+        redirect_uri = f"{self.settings.public_url}/callback"
+        return {
+            "clientId": self.settings.oidc_audience,
+            "name": "ZTNaaS Manager",
+            "enabled": True,
+            "protocol": "openid-connect",
+            "publicClient": True,
+            "standardFlowEnabled": True,
+            "directAccessGrantsEnabled": False,
+            "redirectUris": [redirect_uri],
+            "webOrigins": [self.settings.public_url],
+            "attributes": {
+                "pkce.code.challenge.method": "S256",
+            },
+            "protocolMappers": [
+                {
+                    "name": "ztnaas-manager-audience",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-audience-mapper",
+                    "consentRequired": False,
+                    "config": {
+                        "included.client.audience": self.settings.oidc_audience,
+                        "id.token.claim": "false",
+                        "access.token.claim": "true",
+                    },
+                }
+            ],
+        }
 
     def delete_realm(self, name: str) -> None:
         self.request("DELETE", f"/realms/{quote(name, safe='')}")
@@ -267,8 +326,17 @@ class KeycloakClient:
             "GET",
             f"/realms/{quote(realm, safe='')}/clients?clientId={quote(client_id, safe='')}",
         ) or []
-        if len(clients) != 1 or not clients[0].get("secret"):
-            raise UpstreamError("Unable to retrieve Keycloak BFF client secret")
+        if len(clients) != 1:
+            raise UpstreamError("Unable to retrieve Keycloak BFF client")
+        if not clients[0].get("secret"):
+            secret = self.request(
+                "POST",
+                f"/realms/{quote(realm, safe='')}/clients/{clients[0]['id']}"
+                "/client-secret",
+            )
+            if not isinstance(secret, dict) or not secret.get("value"):
+                raise UpstreamError("Unable to retrieve Keycloak BFF client secret")
+            return client_id, str(secret["value"])
         return client_id, clients[0]["secret"]
 
 

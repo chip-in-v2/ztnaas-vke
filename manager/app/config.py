@@ -11,6 +11,7 @@ class Settings(BaseModel):
     oidc_issuer: str = Field(alias="OIDC_ISSUER")
     oidc_jwks_url: str = Field(alias="OIDC_JWKS_URL")
     oidc_audience: str = Field("ztnaas-manager", alias="OIDC_AUDIENCE")
+    manager_public_url: str | None = Field(None, alias="MANAGER_PUBLIC_URL")
     zone: str = Field(alias="ZONE")
     cloudflare_api_token: str = Field(alias="CLOUDFLARE_ACCESS_TOKEN")
     cloudflare_zone_id: str = Field(alias="CLOUDFLARE_ZONE_ID")
@@ -23,6 +24,12 @@ class Settings(BaseModel):
     )
 
     model_config = {"populate_by_name": True}
+
+    @property
+    def public_url(self) -> str:
+        if self.manager_public_url:
+            return self.manager_public_url.rstrip("/")
+        return f"https://spn-manager.master-on.{self.zone}"
 
 
 @lru_cache

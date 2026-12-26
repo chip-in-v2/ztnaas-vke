@@ -54,7 +54,10 @@ class SpnManifestTests(unittest.TestCase):
             for rule in role["rules"]
             for resource in rule["resources"]
         }
-        self.assertEqual(resources, {"deployments", "services", "certificates"})
+        self.assertEqual(
+            resources,
+            {"deployments", "services", "certificates", "secrets"},
+        )
 
 
 if __name__ == "__main__":

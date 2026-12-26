@@ -12,7 +12,7 @@ Confirmed decisions:
 - Keycloak is a single shared deployment, with one Keycloak realm per tenant.
 - Provider/consumer metadata is stored in the Manager PostgreSQL database. Inventory remains the SPN runtime source of truth and receives only provider/consumer CN strings through the existing Service model.
 - Manager API returns the one-time step-ca certificate token for provider/consumer enrollment.
-- Current delivery scope is Backend + Kubernetes + REST API. No React UI is included.
+- Current delivery scope is Backend + Kubernetes + REST API + React dashboard.
 - Staging server certificates: step-ca JWK `StepIssuer`.
 - Production server certificates: Let's Encrypt `ztnaas-issuer` ACME `ClusterIssuer`.
 - Client/SPN agent certificates in all stages: step-ca JWK `StepIssuer`.
@@ -60,6 +60,14 @@ Confirmed decisions:
 - `.github/workflows/manager-image.yml`: publishes GHCR `ztnaas-vke-manager:main`.
 - `k8s/manager/resources.yaml`: ServiceAccount, least-privilege Role, Deployment, Service.
 
+### Manager dashboard
+
+- `manager/web/`: React + TypeScript + Vite dashboard using Tailwind CSS and Radix/shadcn-style UI primitives.
+- OAuth 2.0 Authorization Code + PKCE login for the `master` or a tenant realm.
+- Collapsible sidebar, tenant/service/BFF/user screens, Provider/Consumer enrollment, one-time certificate-token display, profile and logout menu.
+- The dashboard is built in the Manager multi-stage Docker image and served by FastAPI.
+- npm dependencies are exact-pinned and lifecycle install scripts are disabled.
+
 ### Bootstrap and infrastructure
 
 - `scripts/install-infra-apps.py`
@@ -72,7 +80,7 @@ Confirmed decisions:
   - Fetches step-ca root PEM and injects the Manager/Hub TLS secrets into Inventory config.
 - `terraform/dns.tf`: direct, non-proxied SPN Hub UDP A records for every node at `spn-hub.${ZONE}`.
 - `scripts/issue-spn-client-certificate.py`: operator CLI for standalone client Certificate issuance.
-- `README.md` and `INFRA.md`: updated for the implemented API/backend scope.
+- `README.md`, `INFRA.md`, and `API.md`: updated for the implemented API/dashboard scope.
 
 ## Implemented API surface
 
@@ -92,7 +100,9 @@ Confirmed decisions:
 - `DELETE /api/v1/tenants/{tenant_name}/users/{user_id}`
 - `GET|POST /api/v1/tenants/{tenant_name}/bffs`
 - `PUT|DELETE /api/v1/tenants/{tenant_name}/bffs/{bff_id}`
+- `GET /api/v1/config`, `GET /api/v1/me`
 - FastAPI OpenAPI: `/openapi.json`, `/docs`, `/redoc`
+- API specification: `API.md`
 
 ## SPN and documentation analysis
 
@@ -153,7 +163,8 @@ Confirmed decisions:
 
 The following passed on 2026-12-25:
 
-- 67 Python unit tests.
+- 70 Python unit tests.
+- TypeScript production build and Vitest + React Testing Library test with lifecycle scripts disabled.
 - Python compile for scripts and Manager.
 - Helm rendering for Keycloak and Manager PostgreSQL values.
 - Terraform `fmt -check` and `validate`.
@@ -222,24 +233,17 @@ Expected initial behavior:
 2. Keycloak chart service name and `/auth` relative path need live verification against Manager's `KEYCLOAK_URL`.
 3. Bitnami chart values may differ across chart revisions; pinning is in place, but live Helm sync must be checked.
 4. SPN Gateway routing chain is populated by the Inventory bootstrap Secret. Existing runtime Inventory data is preserved on rerun, but only the master realm's cert/key fields are refreshed; structural route changes to an already-populated Secret are not merged. For first deploy this is fine. For schema/routing changes, delete/rebuild the Secret or add migration logic.
-5. `InventoryClient.create_bff` treats only HTTP 400 as an idempotent zone-existing case. Real 409 or 422 responses may need explicit handling.
-6. `KeycloakClient.create_bff_client` creates the client and then expects a `secret` field in the returned representation. If Keycloak hides confidential-client secrets, add a credential-reset API call.
-7. `KubernetesClient.delete_bff_consumer` deletes the client Certificate but not the server Certificate. Fix before production use.
-8. Manager Role currently cannot manage Certificate Secrets explicitly; it reads cert-manager-generated Secrets through the Core API only via `wait_for_secret`, but the Role grants no Secret `get`. Add `secrets:get` to the role.
-9. The Manager API performs synchronous external calls and waits up to 10 minutes for BFF server certificates. Convert these to asynchronous jobs/status resources for production scale.
-10. Tenant/service/BFF create flows are not fully transactional across external systems. A later failure can leave partial Keycloak, Cloudflare, Inventory, or Kubernetes resources. Add reconciliation/compensation jobs.
-11. Revocation removes the provider/consumer CN from Inventory but does not call step-ca certificate revocation. SPN Hub therefore blocks only new selection/configuration; active QUIC behavior and formal CA revocation need live validation.
-12. PostgreSQL schema uses `Base.metadata.create_all` rather than Alembic migrations. This is acceptable for initial V1 only.
-13. Public OIDC issuer verification and internal JWKS URL are split. Verify Keycloak token `iss` exactly matches the public issuer.
-14. Cloudflare BFF CNAME is proxied. Confirm the record supports the required HTTPS traffic path and that DNS TTL/proxy mode matches SPN Gateway certificate SNI behavior.
-15. Keycloak BFF OIDC `requireAuthentication` endpoint fields need an end-to-end spngw test; only schema-level and unit-level behavior is validated.
-16. Production still needs a real Keycloak initial client/user/bootstrap strategy for the first TenantOwner token. The master realm admin currently exists, but the Manager RBAC expects a bearer token with `TenantOwner`; bootstrap client/role assignment is not yet automated.
+5. The Manager API performs synchronous external calls and waits up to 10 minutes for BFF server certificates. Convert these to asynchronous jobs/status resources for production scale.
+6. Tenant/service/BFF create flows are not fully transactional across external systems. A later failure can leave partial Keycloak, Cloudflare, Inventory, or Kubernetes resources. Add reconciliation/compensation jobs.
+7. Revocation removes the provider/consumer CN from Inventory but does not call step-ca certificate revocation. SPN Hub therefore blocks only new selection/configuration; active QUIC behavior and formal CA revocation need live validation.
+8. PostgreSQL schema uses `Base.metadata.create_all` rather than Alembic migrations. This is acceptable for initial V1 only.
+9. Cloudflare BFF CNAME is proxied. Confirm the record supports the required HTTPS traffic path and that DNS TTL/proxy mode matches SPN Gateway certificate SNI behavior.
+10. Keycloak BFF OIDC `requireAuthentication` endpoint fields need an end-to-end spngw test; only schema-level and unit-level behavior is validated.
 
 ## Intentionally not included
 
-- React Manager UI/dashboard/sidebar/profile menu. Current scope is Backend + Kubernetes + REST API.
 - JIT public-access control for Argo CD/Grafana. BFFs are continuously reachable after creation.
-- UI e2e tests.
+- Browser e2e tests. Vitest component tests are included.
 - Availability management / on-demand provider startup through a cluster manager.
 - step-ca formal revocation API integration.
 - Alembic production migrations.
@@ -249,20 +253,21 @@ Expected initial behavior:
 
 1. Restore SSM with a valid MFA code and rerun `./scripts/connect-ports.py`.
 2. Push changes and publish the Manager image with `gh workflow run manager-image.yml`.
-3. Fix the two known RBAC/cleanup issues from the risk list: Secret read and BFF server Certificate deletion.
+3. Confirm Secret read and BFF server Certificate deletion through live RBAC/cleanup checks.
 4. Run `./scripts/install-infra-apps.py` and collect concrete Argo/Pod errors.
 5. Verify `spn-inventory`, `spn-hub`, and `spn-gateway` with live certs.
 6. Verify Keycloak token issuance and the Manager OIDC JWKS path.
 7. Exercise one tenant → service → provider → consumer flow through `/docs` or curl.
 8. Exercise one BFF flow and verify Cloudflare DNS, cert-manager Certificate, consumer Deployment, Inventory route, and HTTPS response.
 9. Add retries/compensation and async BFF jobs only after the happy path works live.
-10. Build the React UI only after the backend contracts stabilize.
+10. Exercise PKCE login and all dashboard CRUD workflows in staging.
 
 ## Quick commands
 
 ```bash
 # Local validation
 /workspaces/ztnaas-vke/.venv/bin/python -m unittest discover -s tests -q
+cd manager/web && npm ci --ignore-scripts && npm run build && npm test
 terraform -chdir=terraform validate
 
 # Reconnect to k3s

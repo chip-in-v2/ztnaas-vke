@@ -49,6 +49,8 @@ rendered/
 __pycache__/
 *.pyc
 .pytest_cache/
+node_modules/
+dist/
 
 # Repositories cloned into Codespaces for reference only
 /chip-in-inventory/

@@ -26,6 +26,7 @@ class ManagerApiTests(unittest.TestCase):
         app.dependency_overrides[get_session] = session_override
         app.dependency_overrides[current_user] = lambda: {
             "sub": "owner-1",
+            "iss": "https://identity.example.com/auth/realms/master",
             "realm_access": {"roles": ["TenantOwner"]},
         }
         self.client = TestClient(app)
@@ -258,6 +259,65 @@ class ManagerApiTests(unittest.TestCase):
             json={"name": "master", "title": "Reserved"},
         )
         self.assertEqual(response.status_code, 422)
+
+    @patch("manager.app.main.StepCaClient")
+    @patch("manager.app.main.InventoryClient")
+    @patch("manager.app.main.KeycloakClient")
+    def test_master_tenant_owner_does_not_need_refreshed_role(
+        self, keycloak, inventory, step_ca
+    ) -> None:
+        app.dependency_overrides[current_user] = lambda: {
+            "sub": "owner-1",
+            "iss": "https://identity.example.com/auth/realms/master",
+            "realm_access": {"roles": []},
+        }
+        step_ca.return_value.realm_ca_certificate.return_value = "CA"
+        self.request(
+            "POST",
+            "/api/v1/tenants",
+            json={"name": "acme", "title": "Acme"},
+        )
+
+        response = self.request(
+            "POST",
+            "/api/v1/tenants/acme/services",
+            json={"name": "www", "title": "Website"},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        inventory.return_value.create_service.assert_called_once()
+        keycloak.return_value.create_realm.assert_called_once()
+
+    @patch("manager.app.main.StepCaClient")
+    @patch("manager.app.main.InventoryClient")
+    @patch("manager.app.main.KeycloakClient")
+    def test_tenant_realm_token_cannot_access_another_tenant(
+        self, _keycloak, inventory, step_ca
+    ) -> None:
+        step_ca.return_value.realm_ca_certificate.return_value = "CA"
+        self.request(
+            "POST",
+            "/api/v1/tenants",
+            json={"name": "acme", "title": "Acme"},
+        )
+        app.dependency_overrides[current_user] = lambda: {
+            "sub": "tenant-owner",
+            "iss": "https://identity.example.com/auth/realms/other",
+            "realm_access": {"roles": ["TenantOwner"]},
+        }
+
+        response = self.request("GET", "/api/v1/tenants/acme/services")
+
+        self.assertEqual(response.status_code, 403)
+        inventory.return_value.create_realm.assert_called_once()
+
+    @patch("manager.app.main.KeycloakClient")
+    def test_public_config_ensures_master_manager_client(self, keycloak) -> None:
+        response = self.request("GET", "/api/v1/config")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["client_id"], "ztnaas-manager")
+        keycloak.return_value.ensure_manager_client.assert_called_once_with("master")
 
 
 if __name__ == "__main__":

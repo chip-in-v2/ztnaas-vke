@@ -177,6 +177,9 @@ class KubernetesClient:
             lambda: self.custom.delete_namespaced_custom_object(
                 "cert-manager.io", "v1", "spn", "certificates", f"{resource_name}-client"
             ),
+            lambda: self.custom.delete_namespaced_custom_object(
+                "cert-manager.io", "v1", "spn", "certificates", f"{resource_name}-server"
+            ),
         ):
             try:
                 operation()

@@ -27,7 +27,7 @@ SPN Hub からサーバへの接続は SPN エージェントを経由した逆�
 - `scripts/`: 三段階デプロイ、SSMポート転送、kubeconfig取得、Argo CDブートストラップ、破棄を行うPythonツール
 - `argocd/`: Cilium、cert-manager、step-issuer、Tetragon、GreptimeDB、Vector、Grafana、Keycloak、PostgreSQL、SPN core、Manager APIのApp of Apps
 - `k8s/`: クラスタ共通リソース、SPN/Gateway、Manager/Gateway、環境別証明書発行テンプレート
-- `manager/`: FastAPIで実装したSPN Manager Backend。Inventory、Keycloak、step-ca、Cloudflareを統合する
+- `manager/`: FastAPIとReact + TypeScript + Viteで実装したSPN Manager。Inventory、Keycloak、step-ca、Cloudflareを統合する
 
 Codespacesの必須環境変数を設定した後、基本的な構築・確認・削除は次の順序で実行します。
 
@@ -82,9 +82,11 @@ ManageProvider <-- TenantUser
 ManageConsumer <-- TenantUser
 ```
 
-SPN管理システムは `spn-manager.master-on.${ZONE}` で提供するManager APIです。APIはOIDC bearer tokenを検証し、Keycloakのtenant realm、SPN Inventory、Manager PostgreSQLを統合します。現在の実装範囲はBackend + Kubernetes + REST APIで、React管理画面は含みません。
+SPN管理システムは `spn-manager.master-on.${ZONE}` で提供するManager APIとWebダッシュボードです。上部ナビゲーションにはロゴとログインユーザ名、プロフィール／ログアウトメニューがあります。折りたたみ式サイドバーから、概要、テナント、サービス、Provider/Consumer、BFF、ユーザを管理できます。
 
-主なエンドポイントは `/api/v1/tenants`、`/api/v1/tenants/{tenant}/services`、`.../providers`、`.../consumers`、`.../bffs`、`.../users` です。OpenAPI UIは `/docs` で参照できます。認証にはtenant realmで発行されたアクセストークンを使用します。
+Web UIはReact、TypeScript、Vite、Tailwind CSS、shadcn/ui互換のUIプリミティブで実装し、Managerコンテナから同じオリジンで配信します。認証はKeycloakのOAuth 2.0 Authorization Code + PKCE（S256）です。初回登録・テナント作成は`master` realm、招待されたユーザはtenant realmでログインします。
+
+主なエンドポイントは `/api/v1/tenants`、`/api/v1/tenants/{tenant}/services`、`.../providers`、`.../consumers`、`.../bffs`、`.../users` です。仕様は[API.md](./API.md)、機械可読なOpenAPIは `/openapi.json`、Swagger UIは `/docs` で参照できます。認証には対象realmで発行されたアクセストークンを使用します。
 
 ## サーバ証明書
 

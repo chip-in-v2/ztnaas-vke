@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - manager/**
+      - .devcontainer/devcontainer.json
       - .github/workflows/manager-image.yml
   workflow_dispatch:
 

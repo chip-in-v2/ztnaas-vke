@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from typing import Annotated, Any
+from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -30,10 +33,17 @@ from .schemas import (
 )
 
 
-app = FastAPI(title="ZTNaaS Manager API", version="1.0.0")
+app = FastAPI(
+    title="ZTNaaS Manager API",
+    version="1.0.0",
+    description="REST API and web dashboard for the ZTNaaS SPN management system.",
+)
 Database = Annotated[Session, Depends(get_session)]
 User = Annotated[dict[str, Any], Depends(current_user)]
 SettingsDependency = Annotated[Settings, Depends(get_settings)]
+static_directory = Path(__file__).parent / "static"
+if (static_directory / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=static_directory / "assets"), name="assets")
 
 
 @app.on_event("startup")
@@ -44,6 +54,28 @@ def startup() -> None:
 @app.get("/healthz")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/v1/config")
+def public_config(settings: SettingsDependency) -> dict[str, str]:
+    KeycloakClient(settings).ensure_manager_client("master")
+    return {
+        "keycloak_url": "/auth",
+        "client_id": settings.oidc_audience,
+        "master_realm": "master",
+        "redirect_uri": f"{settings.public_url}/callback",
+    }
+
+
+@app.get("/api/v1/me")
+def current_profile(user: User) -> dict[str, Any]:
+    return {
+        "subject": user_subject(user),
+        "name": user.get("name") or user.get("preferred_username") or user_subject(user),
+        "email": user.get("email"),
+        "roles": user.get("realm_access", {}).get("roles", []),
+        "realm": token_realm(user),
+    }
 
 
 def token_realm(user: dict[str, Any]) -> str:
@@ -92,15 +124,15 @@ def device_keys() -> tuple[str, str]:
 
 
 def inventory_payload(service: Service) -> dict[str, Any]:
+    active_provider = next(
+        (endpoint for endpoint in service.providers if endpoint.status == EndpointStatus.active),
+        None,
+    )
     return {
         "name": service.name,
         "title": service.title,
         "description": service.description,
-        "provider": (
-            service.providers[0].common_name
-            if service.providers and service.providers[0].status == EndpointStatus.active
-            else "unregistered"
-        ),
+        "provider": active_provider.common_name if active_provider else "unregistered",
         "consumers": [
             endpoint.common_name
             for endpoint in service.consumers
@@ -112,7 +144,10 @@ def inventory_payload(service: Service) -> dict[str, Any]:
 @app.get("/api/v1/tenants", response_model=list[TenantResponse])
 def list_tenants(session: Database, user: User) -> list[Tenant]:
     statement = select(Tenant)
-    if "TenantOwner" not in user.get("realm_access", {}).get("roles", []):
+    realm = token_realm(user)
+    if realm != "master":
+        statement = statement.where(Tenant.keycloak_realm == realm)
+    else:
         statement = statement.where(Tenant.owner_subject == user_subject(user))
     return list(session.scalars(statement))
 
@@ -162,7 +197,7 @@ def delete_tenant(
 ) -> Response:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     InventoryClient(settings).delete_realm(tenant_name)
     KeycloakClient(settings).delete_realm(tenant_name)
     session.delete(tenant)
@@ -187,7 +222,7 @@ def create_service(
 ) -> Service:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     service = Service(tenant_name=tenant_name, **payload.model_dump())
     session.add(service)
     try:
@@ -216,7 +251,7 @@ def update_service(
 ) -> Service:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     service = find_service(session, tenant_name, service_id)
     service.title = payload.title
     service.description = payload.description
@@ -242,7 +277,7 @@ def delete_service(
 ) -> Response:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     service = find_service(session, tenant_name, service_id)
     InventoryClient(settings).delete_service(tenant_name, service.hub, service.name)
     session.delete(service)
@@ -282,10 +317,16 @@ def register_endpoint(
 ) -> CertificateTokenResponse:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     service = find_service(session, tenant_name, service_id)
     if endpoint_type not in {"providers", "consumers"}:
         raise HTTPException(status_code=404, detail="Endpoint type not found")
+    step_ca = StepCaClient(settings)
+    token = CertificateTokenResponse(
+        token=step_ca.issue_jwt(payload.common_name),
+        ca_url=settings.step_ca_url,
+        root_ca_fingerprint=step_ca.root_fingerprint(),
+    )
     model = Provider if endpoint_type == "providers" else Consumer
     endpoint = model(service_id=service.id, **payload.model_dump())
     session.add(endpoint)
@@ -297,12 +338,7 @@ def register_endpoint(
         inventory_payload(service),
     )
     session.commit()
-    step_ca = StepCaClient(settings)
-    return CertificateTokenResponse(
-        token=step_ca.issue_jwt(payload.common_name),
-        ca_url=settings.step_ca_url,
-        root_ca_fingerprint=step_ca.root_fingerprint(),
-    )
+    return token
 
 
 @app.delete("/api/v1/tenants/{tenant_name}/services/{service_id}/{endpoint_type}/{endpoint_id}", status_code=204)
@@ -317,7 +353,7 @@ def revoke_endpoint(
 ) -> Response:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     service = find_service(session, tenant_name, service_id)
     if endpoint_type == "providers":
         endpoint = session.get(Provider, endpoint_id)
@@ -361,8 +397,14 @@ def invite_user(
 ) -> dict[str, str]:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_role = {"TenantOwner"}
-    if require_role.isdisjoint(user.get("realm_access", {}).get("roles", [])):
+    owner_from_master = (
+        token_realm(user) == "master"
+        and user_subject(user) == tenant.owner_subject
+    )
+    if (
+        not owner_from_master
+        and "TenantOwner" not in user.get("realm_access", {}).get("roles", [])
+    ):
         raise HTTPException(status_code=403, detail="Only tenant owners can invite users")
     KeycloakClient(settings).create_user(
         tenant_name,
@@ -384,7 +426,7 @@ def set_user_enabled(
 ) -> dict[str, bool]:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     KeycloakClient(settings).update_user(tenant_name, user_id, payload.enabled)
     return {"enabled": payload.enabled}
 
@@ -412,7 +454,7 @@ def delete_user(
 ) -> Response:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     KeycloakClient(settings).delete_user(tenant_name, user_id)
     return Response(status_code=204)
 
@@ -434,7 +476,7 @@ def create_bff(
 ) -> Bff:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     service = find_service(session, tenant_name, payload.service_id)
     zone = f"{tenant_name}-on.{settings.zone}"
     hostname = f"{payload.name}.{zone}"
@@ -493,11 +535,12 @@ def update_bff(
 ) -> Bff:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     bff = session.get(Bff, bff_id)
     if bff is None or bff.tenant_name != tenant_name:
         raise HTTPException(status_code=404, detail="BFF not found")
     service = find_service(session, tenant_name, payload.service_id)
+    previous_service = find_service(session, tenant_name, bff.service_id)
     if payload.name != bff.name:
         raise HTTPException(status_code=422, detail="BFF name cannot be changed")
     oidc = KeycloakClient(settings).create_bff_client(
@@ -509,11 +552,40 @@ def update_bff(
     bff.service_id = service.id
     bff.upstream = upstream
     bff.keycloak_client_id = oidc[0] if oidc else f"public-{bff.name}"
-    for consumer in service.consumers:
+    moving_consumer = next(
+        (
+            consumer
+            for consumer in previous_service.consumers
+            if consumer.name == f"bff-{bff.name}"
+        ),
+        None,
+    )
+    for consumer in previous_service.consumers:
         if consumer.name == f"bff-{bff.name}":
+            consumer.service_id = service.id
             consumer.common_name = payload.common_name
+            break
+    if previous_service.id != service.id:
+        old_payload = inventory_payload(previous_service)
+        if moving_consumer:
+            old_payload["consumers"] = [
+                consumer.common_name
+                for consumer in previous_service.consumers
+                if consumer is not moving_consumer
+                and consumer.status == EndpointStatus.active
+            ]
+        InventoryClient(settings).update_service(
+            tenant_name,
+            previous_service.hub,
+            previous_service.name,
+            old_payload,
+        )
+    new_payload = inventory_payload(service)
+    if previous_service.id != service.id and moving_consumer:
+        if moving_consumer.common_name not in new_payload["consumers"]:
+            new_payload["consumers"].append(moving_consumer.common_name)
     InventoryClient(settings).update_service(
-        tenant_name, service.hub, service.name, inventory_payload(service)
+        tenant_name, service.hub, service.name, new_payload
     )
     InventoryClient(settings).delete_bff(
         tenant_name, f"{tenant_name}-on.{settings.zone}", bff.name
@@ -544,7 +616,7 @@ def delete_bff(
 ) -> Response:
     tenant = find_tenant(session, tenant_name)
     require_tenant_access(user, tenant)
-    require_manager_role(user)
+    require_manager_role(user, tenant)
     bff = session.get(Bff, bff_id)
     if bff is None or bff.tenant_name != tenant_name:
         raise HTTPException(status_code=404, detail="BFF not found")
@@ -556,6 +628,33 @@ def delete_bff(
     KeycloakClient(settings).delete_bff_client(tenant_name, bff.name)
     KubernetesClient(settings).delete_bff_consumer(bff.name)
     CloudflareClient(settings).delete_records(bff.hostname)
+    service = find_service(session, tenant_name, bff.service_id)
+    consumers_after_delete = list(service.consumers)
+    for consumer in consumers_after_delete:
+        if consumer.name == f"bff-{bff.name}":
+            session.delete(consumer)
+    session.flush()
+    inventory = inventory_payload(service)
+    inventory["consumers"] = [
+        consumer.common_name
+        for consumer in consumers_after_delete
+        if consumer.name != f"bff-{bff.name}"
+        and consumer.status == EndpointStatus.active
+    ]
+    InventoryClient(settings).update_service(
+        tenant_name,
+        service.hub,
+        service.name,
+        inventory,
+    )
     session.delete(bff)
     session.commit()
     return Response(status_code=204)
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def dashboard(path: str) -> Response:
+    index = static_directory / "index.html"
+    if not index.is_file():
+        raise HTTPException(status_code=404, detail="Dashboard assets are not installed")
+    return FileResponse(index)

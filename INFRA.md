@@ -156,7 +156,7 @@ curl --fail --silent --show-error \
 現在の Stable x64 は ID `2077` です。通常は `VULTR_OS_ID` の設定は不要で、自動解決が利用されます。APIの一覧が変更された場合や明示的に固定したい場合のみ、確認した `id` を Codespaces Secrets の `VULTR_OS_ID` に設定してください。
 
 2. リポジトリの画面に戻り、`Code` > `Codespaces` から新しい Codespace を起動します。
-   - `.devcontainer/devcontainer.json` に基づいて Terraform、Butane、Helm、kubectl、AWS CLI、Session Manager plugin がインストールされた環境が立ち上がります。
+   - `.devcontainer/devcontainer.json` に基づいて Terraform、Butane、Helm、kubectl、AWS CLI、Session Manager plugin、Node.js 22 がインストールされた環境が立ち上がります。
    - `.devcontainer/post_create.py` により、Terraform が利用する環境変数への `TF_VAR_` 参照をシェル起動時に設定します。
    - 運用スクリプトは大文字のCodespaces環境変数からTerraform実行環境を明示的に構成し、秘密値をコマンドライン引数へ露出しません。
 
@@ -198,7 +198,7 @@ kubectl には SSM Agent 経由でアクセスします。
 3. Argo CD を導入し、AppProjectとApp of Appsを適用
 4. Grafana管理者Secret、Cloudflare API token Secret、環境別ACME ClusterIssuerを作成
 
-適用後は ArgoCD が Cilium / cert-manager / step-issuer / Tetragon / FLUO / GreptimeDB / Vector / Grafana / Keycloak / Manager PostgreSQL / SPN core / Manager API を自動デプロイします。ManagerはBackend + REST APIとして実装され、React管理画面は含みません。進捗は以下で確認できます。
+適用後は ArgoCD が Cilium / cert-manager / step-issuer / Tetragon / FLUO / GreptimeDB / Vector / Grafana / Keycloak / Manager PostgreSQL / SPN core / Manager API とWebダッシュボードを自動デプロイします。ManagerイメージはFastAPIとReact + TypeScript + Viteのマルチステージビルドです。npmの依存バージョンは固定し、lifecycle scriptは実行しません。進捗は以下で確認できます。
 
 ```bash
 kubectl get applications -n argocd
@@ -207,7 +207,7 @@ kubectl get pods -n manager
 kubectl get pods -n spn
 ```
 
-SPN Manager APIは `https://spn-manager.master-on.${ZONE}/docs`、Keycloakは同一ホストの `/auth` で公開されます。stagingのManager証明書はstep-ca JWK、productionはLet's Encrypt ClusterIssuerを使用します。SPN Agent用client証明書は全環境でstep-ca JWKから発行されます。
+SPN Manager Webダッシュボードは `https://spn-manager.master-on.${ZONE}/`、API仕様は `/docs` と [API.md](./API.md)、Keycloakは同一ホストの `/auth` で公開されます。stagingのManager証明書はstep-ca JWK、productionはLet's Encrypt ClusterIssuerを使用します。SPN Agent用client証明書は全環境でstep-ca JWKから発行されます。
 
 ```bash
 export KUBECONFIG=~/.kube/config
