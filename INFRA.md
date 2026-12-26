@@ -203,6 +203,8 @@ Keycloak PostgreSQL、Manager PostgreSQLのアプリユーザ、Manager PostgreS
 
 Keycloak chart 25.2.0 が固定するBitnami image tagは公式`bitnami`リポジトリから削除され、同一tagが`bitnamilegacy`へ移動しているため、同chartでは`bitnamilegacy/keycloak`と`bitnamilegacy/postgresql`を明示し、検証を`allowInsecureImages`で許可しています。
 
+stagingのSPN Manager証明書はstep-caのPrivate CAであるため、`spn-manager.master-on.${ZONE}` のCloudflare proxyは無効のDNS-onlyです。stagingの443ポートはインターネットから接続可能にし、productionではCloudflare Load BalancerのproxyとCloudflare送信元限定firewallを利用します。stagingをブラウザで開く場合は、step-ca Root CAをクライアント端末のtrust storeへ登録してください。
+
 ```bash
 kubectl get applications -n argocd
 kubectl get pods -n identity

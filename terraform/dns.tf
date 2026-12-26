@@ -8,7 +8,7 @@ resource "cloudflare_dns_record" "node" {
   content = each.value
   type    = "A"
   ttl     = 1
-  proxied = true
+  proxied = false
   comment = "${local.system_name} staging origin ${tonumber(each.key) + 1}"
 }
 

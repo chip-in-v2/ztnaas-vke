@@ -16,8 +16,8 @@ resource "vultr_firewall_rule" "https_tcp" {
   subnet            = "0.0.0.0"
   subnet_size       = 0
   port              = "443"
-  source            = "cloudflare"
-  notes             = "HTTPS from Cloudflare"
+  source            = local.production ? "cloudflare" : ""
+  notes             = local.production ? "HTTPS from Cloudflare" : "HTTPS from the internet"
 }
 
 resource "vultr_firewall_rule" "https_udp" {
@@ -27,8 +27,8 @@ resource "vultr_firewall_rule" "https_udp" {
   subnet            = "0.0.0.0"
   subnet_size       = 0
   port              = "443"
-  source            = "cloudflare"
-  notes             = "QUIC from Cloudflare"
+  source            = local.production ? "cloudflare" : ""
+  notes             = local.production ? "QUIC from Cloudflare" : "QUIC from the internet"
 }
 
 resource "vultr_firewall_rule" "spn_udp" {
