@@ -97,6 +97,7 @@ class SpnManifestTests(unittest.TestCase):
             "bitnamilegacy/postgresql",
         )
         self.assertTrue(values["global"]["security"]["allowInsecureImages"])
+        self.assertEqual(values["httpRelativePath"], "/auth/")
 
 
 if __name__ == "__main__":

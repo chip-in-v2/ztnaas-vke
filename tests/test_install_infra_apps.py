@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 import tempfile
@@ -417,6 +418,55 @@ class SpnBootstrapTests(unittest.TestCase):
         ]
         self.assertEqual(
             upstreams,
+            [
+                "http://keycloak.identity.svc.cluster.local:80",
+                "http://spn-manager.spn.svc.cluster.local:80",
+            ],
+        )
+
+    @patch.object(INSTALL_INFRA_APPS, "create_secret")
+    @patch.object(
+        INSTALL_INFRA_APPS,
+        "read_secret_text",
+        return_value="-----BEGIN CERTIFICATE-----\nTLS\n-----END CERTIFICATE-----",
+    )
+    @patch.object(INSTALL_INFRA_APPS.urllib.request, "urlopen")
+    @patch.object(INSTALL_INFRA_APPS.subprocess, "run")
+    def test_existing_inventory_master_route_gets_explicit_ports(
+        self,
+        subprocess_run,
+        urlopen,
+        _read_secret_text,
+        create_secret,
+    ) -> None:
+        realm = INSTALL_INFRA_APPS.new_master_realm("example.com")
+        for rule in realm["routingChains"][0]["rules"]:
+            rule["action"]["upstream"] = rule["action"]["upstream"].removesuffix(":80")
+        encoded = base64.b64encode(
+            yaml.safe_dump({"realms": [realm]}).encode()
+        ).decode()
+        subprocess_run.return_value = Mock(
+            returncode=0,
+            stdout=encoded,
+            stderr="",
+        )
+        urlopen.return_value.__enter__.return_value.read.return_value = (
+            b"-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n"
+        )
+
+        with patch.dict(
+            INSTALL_INFRA_APPS.os.environ,
+            {"ZONE": "example.com", "STEP_CA_URL": "https://ca.example.com"},
+            clear=True,
+        ):
+            INSTALL_INFRA_APPS.configure_spn_inventory({})
+
+        document = yaml.safe_load(create_secret.call_args.args[2]["config.yaml"])
+        self.assertEqual(
+            [
+                rule["action"]["upstream"]
+                for rule in document["realms"][0]["routingChains"][0]["rules"]
+            ],
             [
                 "http://keycloak.identity.svc.cluster.local:80",
                 "http://spn-manager.spn.svc.cluster.local:80",

@@ -25,7 +25,7 @@ spec:
           passwordSecretKey: password
         production: true
         proxyHeaders: xforwarded
-        httpRelativePath: /auth
+        httpRelativePath: /auth/
         replicaCount: 1
         service:
           type: ClusterIP

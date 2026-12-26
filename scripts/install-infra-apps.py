@@ -749,7 +749,7 @@ def configure_spn_inventory(environment: dict[str, str]) -> None:
         (
             chain
             for chain in realm.get("routingChains", [])
-            if chain.get("name") == "spn-manager-route"
+            if chain.get("name") == "default"
         ),
         None,
     )
