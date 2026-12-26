@@ -688,18 +688,14 @@ def new_master_realm(zone: str) -> dict:
                         ),
                         "action": {
                             "type": "proxy",
-                            "upstream": (
-                                "http://keycloak.identity.svc.cluster.local:80"
-                            ),
+                            "upstream": "http://keycloak.identity.svc.cluster.local:80",
                         },
                     },
                     {
                         "match": f"hostname.equals('spn-manager.{manager_zone}')",
                         "action": {
                             "type": "proxy",
-                            "upstream": (
-                                "http://spn-manager.spn.svc.cluster.local:80"
-                            ),
+                            "upstream": "http://spn-manager.spn.svc.cluster.local:80",
                         },
                     }
                 ],
@@ -764,6 +760,9 @@ def configure_spn_inventory(environment: dict[str, str]) -> None:
                         if "starts_with('/auth')" in match
                         else "http://spn-manager.spn.svc.cluster.local:80"
                     )
+        manager_route["rules"].sort(
+            key=lambda rule: "starts_with('/auth')" not in rule.get("match", "")
+        )
 
     with urllib.request.urlopen(
         f"{require_environment('STEP_CA_URL').rstrip('/')}/roots.pem",
