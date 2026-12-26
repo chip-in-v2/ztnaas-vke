@@ -353,9 +353,6 @@ def install_argocd(environment: dict[str, str]) -> None:
             application["spec"]["source"]["targetRevision"] = (
                 "main" if stage == "production" else "develop"
             )
-            application["spec"]["syncPolicy"]["automated"]["selfHeal"] = (
-                stage == "production"
-            )
             apply_yaml(
                 yaml.safe_dump(application, sort_keys=False),
                 environment,
@@ -370,44 +367,6 @@ def install_argocd(environment: dict[str, str]) -> None:
                 ],
                 environment=environment,
             )
-
-
-def repository_application_names() -> list[str]:
-    names = []
-    for path in sorted((ROOT / "argocd" / "apps").glob("*.yaml")):
-        application = yaml.safe_load(path.read_text(encoding="utf-8"))
-        if (
-            application.get("kind") == "Application"
-            and application.get("spec", {}).get("source", {}).get("repoURL")
-            == "https://github.com/chip-in-v2/ztnaas-vke.git"
-        ):
-            names.append(str(application["metadata"]["name"]))
-    return names
-
-
-def set_repository_application_revisions(
-    environment: dict[str, str],
-) -> None:
-    stage = os.environ.get("STAGE", "staging")
-    if stage not in {"staging", "production"}:
-        raise RuntimeError("STAGE must be either staging or production")
-    revision = "main" if stage == "production" else "develop"
-    for name in repository_application_names():
-        run(
-            [
-                "kubectl",
-                "patch",
-                "application",
-                name,
-                "--namespace",
-                "argocd",
-                "--type",
-                "merge",
-                "--patch",
-                json.dumps({"spec": {"source": {"targetRevision": revision}}}),
-            ],
-            environment=environment,
-        )
 
 
 def configure_manager_secrets(environment: dict[str, str]) -> None:
@@ -919,7 +878,6 @@ def main() -> None:
     configure_secrets(environment)
     configure_manager_secrets(environment)
     wait_for_argocd_application("ztnaas-infra", environment)
-    set_repository_application_revisions(environment)
     wait_for_argocd_application("cert-manager", environment)
     run(
         ["kubectl", "wait", "--for=condition=Established", "crd/clusterissuers.cert-manager.io", "--timeout=5m"],

@@ -9,7 +9,7 @@ spec:
   project: ztnaas
   source:
     repoURL: https://github.com/chip-in-v2/ztnaas-vke.git
-    targetRevision: main
+    targetRevision: develop
     path: k8s/manager
     directory:
       recurse: true

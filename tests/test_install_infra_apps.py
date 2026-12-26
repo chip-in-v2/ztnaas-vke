@@ -126,9 +126,6 @@ class ArgoCdBootstrapTests(unittest.TestCase):
             application["spec"]["source"]["targetRevision"],
             "develop",
         )
-        self.assertFalse(
-            application["spec"]["syncPolicy"]["automated"]["selfHeal"]
-        )
 
     @patch.object(INSTALL_INFRA_APPS, "run")
     @patch.object(INSTALL_INFRA_APPS, "apply_yaml")
@@ -145,30 +142,6 @@ class ArgoCdBootstrapTests(unittest.TestCase):
             application["spec"]["source"]["targetRevision"],
             "main",
         )
-        self.assertTrue(
-            application["spec"]["syncPolicy"]["automated"]["selfHeal"]
-        )
-
-    @patch.object(
-        INSTALL_INFRA_APPS,
-        "repository_application_names",
-        return_value=["manager", "spn"],
-    )
-    @patch.object(INSTALL_INFRA_APPS, "run")
-    def test_staging_repository_applications_track_develop(
-        self,
-        command_run,
-        _repository_application_names,
-    ) -> None:
-        with patch.dict(INSTALL_INFRA_APPS.os.environ, {"STAGE": "staging"}, clear=True):
-            INSTALL_INFRA_APPS.set_repository_application_revisions({})
-
-        self.assertEqual(command_run.call_count, 2)
-        for call in command_run.call_args_list:
-            self.assertIn(
-                '"targetRevision": "develop"',
-                call.args[0][call.args[0].index("--patch") + 1],
-            )
 
 
 class InitialAdminSecretTests(unittest.TestCase):
