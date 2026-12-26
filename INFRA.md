@@ -183,7 +183,7 @@ terraform で Flatcar Container Linux を Vultr VPS で構築し、k3s をイン
 SSM Run Command で `~/.kube/config` を取得した上で、Cilium、Argo CD、App of Apps と各種マニフェストを適用します。
 kubectl には SSM Agent 経由でアクセスします。
 
-`STAGE=staging` の場合、App of Apps の `targetRevision` は `develop`、`STAGE=production` の場合は `main` に設定して適用します。[argocd/bootstrap/app-of-apps.yaml](./argocd/bootstrap/app-of-apps.yaml) の既定値は本番環境の安全側として `main` を維持しています。
+`STAGE=staging` の場合、App of Apps と本リポジトリをsourceとする子Applicationの `targetRevision` は `develop`、`STAGE=production` の場合は `main` に設定して適用します。stagingでは子Applicationへのrevision設定をApp of Appsのself-healで戻さないようにしています。[argocd/bootstrap/app-of-apps.yaml](./argocd/bootstrap/app-of-apps.yaml) の既定値は本番環境の安全側として `main` とself-heal有効を維持しています。
 
 ```bash
 ./scripts/install-infra-apps.py
