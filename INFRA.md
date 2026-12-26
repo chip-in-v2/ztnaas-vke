@@ -201,6 +201,8 @@ Keycloak PostgreSQL、Manager PostgreSQLのアプリユーザ、Manager PostgreS
 
 適用後は ArgoCD が Cilium / cert-manager / step-issuer / Tetragon / FLUO / GreptimeDB / Vector / Grafana / Keycloak / Manager PostgreSQL / SPN core / Manager API とWebダッシュボードを自動デプロイします。ManagerイメージはFastAPIとReact + TypeScript + Viteのマルチステージビルドです。npmの依存バージョンは固定し、lifecycle scriptは実行しません。進捗は以下で確認できます。
 
+Keycloak chart 25.2.0 が固定するBitnami image tagは公式`bitnami`リポジトリから削除され、同一tagが`bitnamilegacy`へ移動しているため、同chartでは`bitnamilegacy/keycloak`と`bitnamilegacy/postgresql`を明示し、検証を`allowInsecureImages`で許可しています。
+
 ```bash
 kubectl get applications -n argocd
 kubectl get pods -n identity

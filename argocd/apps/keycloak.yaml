@@ -14,6 +14,11 @@ spec:
     helm:
       releaseName: keycloak
       values: |
+        global:
+          security:
+            allowInsecureImages: true
+        image:
+          repository: bitnamilegacy/keycloak
         auth:
           adminUser: admin
           existingSecret: initial-admin-secret
@@ -25,6 +30,8 @@ spec:
         service:
           type: ClusterIP
         postgresql:
+          image:
+            repository: bitnamilegacy/postgresql
           auth:
             username: keycloak
             database: keycloak

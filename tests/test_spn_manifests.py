@@ -85,6 +85,19 @@ class SpnManifestTests(unittest.TestCase):
             {"name": "initial-admin-secret", "key": "password"},
         )
 
+    def test_keycloak_uses_available_legacy_images(self) -> None:
+        keycloak = yaml.safe_load(
+            (ROOT / "argocd/apps/keycloak.yaml").read_text(encoding="utf-8")
+        )
+        values = yaml.safe_load(keycloak["spec"]["source"]["helm"]["values"])
+
+        self.assertEqual(values["image"]["repository"], "bitnamilegacy/keycloak")
+        self.assertEqual(
+            values["postgresql"]["image"]["repository"],
+            "bitnamilegacy/postgresql",
+        )
+        self.assertTrue(values["global"]["security"]["allowInsecureImages"])
+
 
 if __name__ == "__main__":
     unittest.main()
