@@ -1,4 +1,5 @@
 import type { AuthConfig } from "../types";
+import { trackPending } from "./pending";
 
 const sessionKey = "ztnaas-auth-realm";
 
@@ -17,9 +18,11 @@ function randomUrlSafe(length = 48): string {
 }
 
 export async function authConfig(): Promise<AuthConfig> {
-  const response = await fetch("/api/v1/config");
-  if (!response.ok) throw new Error("認証設定を取得できませんでした");
-  return response.json();
+  return trackPending((async () => {
+    const response = await fetch("/api/v1/config");
+    if (!response.ok) throw new Error("認証設定を取得できませんでした");
+    return response.json();
+  })());
 }
 
 export function storedRealm(): string {
@@ -59,22 +62,27 @@ export async function completeLogin(url: URL): Promise<boolean> {
   const verifier = sessionStorage.getItem("ztnaas-pkce-verifier");
   if (!verifier) throw new Error("認証セッションが見つかりません");
   const realm = storedRealm();
-  const response = await fetch(
-    `${config.keycloak_url}/realms/${encodeURIComponent(realm)}/protocol/openid-connect/token`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: config.client_id,
-        code,
-        redirect_uri: config.redirect_uri,
-        code_verifier: verifier,
-      }),
-    },
-  );
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error_description ?? "ログインできませんでした");
+  const body = await trackPending((async () => {
+    const response = await fetch(
+      `${config.keycloak_url}/realms/${encodeURIComponent(realm)}/protocol/openid-connect/token`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: config.client_id,
+          code,
+          redirect_uri: config.redirect_uri,
+          code_verifier: verifier,
+        }),
+      },
+    );
+    const responseBody = await response.json();
+    if (!response.ok) {
+      throw new Error(responseBody.error_description ?? "ログインできませんでした");
+    }
+    return responseBody;
+  })());
   sessionStorage.setItem("ztnaas-access-token", body.access_token);
   sessionStorage.setItem("ztnaas-refresh-token", body.refresh_token ?? "");
   sessionStorage.setItem("ztnaas-id-token", body.id_token ?? "");

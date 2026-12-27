@@ -1,4 +1,5 @@
 import type { Bff, CertificateToken, Endpoint, KeycloakUser, Profile, Service, Tenant } from "../types";
+import { trackPending } from "./pending";
 
 export class ApiError extends Error {
   constructor(
@@ -16,21 +17,23 @@ export function accessToken(): string | null {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = accessToken();
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      ...(init.body ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init.headers,
-    },
-  });
-  if (response.status === 204) return undefined as T;
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new ApiError(String(body.detail ?? "API request failed"), response.status);
-  }
-  return body as T;
+  return trackPending((async () => {
+    const token = accessToken();
+    const response = await fetch(path, {
+      ...init,
+      headers: {
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init.headers,
+      },
+    });
+    if (response.status === 204) return undefined as T;
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new ApiError(String(body.detail ?? "API request failed"), response.status);
+    }
+    return body as T;
+  })());
 }
 
 const json = (body: unknown): BodyInit => JSON.stringify(body);

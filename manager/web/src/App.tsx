@@ -86,7 +86,7 @@ export function App() {
             初回登録・テナント作成は master、招待後の利用者はテナント名を入力します。
           </p>
           {error && <p className="mt-4 rounded-lg bg-rose-500/10 p-3 text-sm text-rose-300">{error}</p>}
-          <Button className="mt-6 w-full" onClick={() => void submitLogin()}>
+          <Button className="mt-6 w-full" onClick={submitLogin}>
             Keycloak でログイン
           </Button>
         </div>

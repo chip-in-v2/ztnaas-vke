@@ -1,6 +1,7 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { cva, type VariantProps } from "class-variance-authority";
-import { X } from "lucide-react";
+import { LoaderCircle, X } from "lucide-react";
+import { useEffect, useState, type MouseEvent } from "react";
 import type {
   ButtonHTMLAttributes,
   InputHTMLAttributes,
@@ -8,6 +9,7 @@ import type {
   SelectHTMLAttributes,
 } from "react";
 import { cn } from "../lib/utils";
+import { subscribePending, trackPending } from "../lib/pending";
 
 const buttonVariants = cva(
   "inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-50",
@@ -27,9 +29,47 @@ const buttonVariants = cva(
 export function Button({
   className,
   variant,
+  onClick,
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonVariants>) {
-  return <button className={cn(buttonVariants({ variant }), className)} {...props} />;
+  async function handleClick(event: MouseEvent<HTMLButtonElement>) {
+    const result: unknown = onClick?.(event);
+    if (
+      result
+      && typeof (result as Promise<unknown>).then === "function"
+    ) {
+      await trackPending(result as Promise<unknown>);
+    }
+  }
+
+  return (
+    <button
+      className={cn(buttonVariants({ variant }), className)}
+      onClick={handleClick}
+      {...props}
+    />
+  );
+}
+
+export function PendingOverlay() {
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => subscribePending(setPending), []);
+
+  if (!pending) return null;
+  return (
+    <div
+      className="fixed inset-0 z-[100] grid cursor-wait place-items-center bg-slate-950/35 backdrop-blur-[1px]"
+      role="status"
+      aria-live="polite"
+      aria-label="処理中"
+    >
+      <span className="flex items-center gap-3 rounded-xl border border-line bg-panel/95 px-5 py-3 text-sm text-slate-100 shadow-2xl">
+        <LoaderCircle className="h-5 w-5 animate-spin text-accent" />
+        処理中…
+      </span>
+    </div>
+  );
 }
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
