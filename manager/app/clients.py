@@ -288,8 +288,6 @@ class KeycloakClient:
             settings.update({
                 "browserFlow": "ZTNaaS browser passwordless",
                 "registrationFlow": "ZTNaaS tenant owner registration",
-                "recaptchaSiteKey": self.settings.recaptcha_site_key,
-                "recaptchaSecret": self.settings.recaptcha_secret_key,
             })
         return settings
 
@@ -471,6 +469,46 @@ class KeycloakClient:
                 "PUT",
                 f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
                 {**recaptcha, "requirement": "REQUIRED"},
+            )
+        self.ensure_registration_recaptcha_config(realm, recaptcha)
+
+    def ensure_registration_recaptcha_config(
+        self,
+        realm: str,
+        execution: dict[str, Any],
+    ) -> None:
+        alias = "ZTNaaS registration reCAPTCHA"
+        config = {
+            "site.key": self.settings.recaptcha_site_key,
+            "secret.key": self.settings.recaptcha_secret_key,
+            "action": "register",
+            "invisible": "false",
+            "useRecaptchaNet": "false",
+        }
+        representation = {"alias": alias, "config": config}
+        realm_path = quote(realm, safe="")
+        config_id = execution.get("authenticationConfig")
+        if config_id is None:
+            self.request(
+                "POST",
+                f"/realms/{realm_path}/authentication/executions/"
+                f"{execution['id']}/config",
+                representation,
+            )
+            return
+        existing = self.request(
+            "GET",
+            f"/realms/{realm_path}/authentication/config/{quote(config_id, safe='')}",
+        ) or {}
+        if (
+            existing.get("alias") != alias
+            or existing.get("config") != config
+        ):
+            self.request(
+                "PUT",
+                f"/realms/{realm_path}/authentication/config/"
+                f"{quote(config_id, safe='')}",
+                {"id": config_id, **representation},
             )
 
     def manager_client_representation(self) -> dict[str, Any]:

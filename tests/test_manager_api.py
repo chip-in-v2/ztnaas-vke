@@ -374,8 +374,23 @@ class ManagerApiTests(unittest.TestCase):
                         "id": "recaptcha",
                         "providerId": "registration-recaptcha-action",
                         "requirement": "REQUIRED",
+                        "authenticationConfig": "recaptcha-config",
                     }
                 ]
+            if path.endswith(
+                "/authentication/config/recaptcha-config"
+            ):
+                return {
+                    "id": "recaptcha-config",
+                    "alias": "ZTNaaS registration reCAPTCHA",
+                    "config": {
+                        "site.key": "site-key",
+                        "secret.key": "secret-key",
+                        "action": "register",
+                        "invisible": "false",
+                        "useRecaptchaNet": "false",
+                    },
+                }
             if path.endswith(
                 "/authentication/flows/"
                 "ZTNaaS%20browser%20passwordless/executions"
@@ -486,6 +501,8 @@ class ManagerApiTests(unittest.TestCase):
             realm["webAuthnPolicyPasswordlessRequireResidentKey"],
             "Yes",
         )
+        self.assertNotIn("recaptchaSiteKey", realm)
+        self.assertNotIn("recaptchaSecret", realm)
 
     @patch("manager.app.clients.KeycloakClient.request")
     def test_keycloak_adds_missing_registration_recaptcha(self, request) -> None:
@@ -529,6 +546,20 @@ class ManagerApiTests(unittest.TestCase):
             for call in request.call_args_list
             if call.args[0] == "PUT"
         ))
+        recaptcha_config = next(
+            call
+            for call in request.call_args_list
+            if call.args[0] == "POST"
+            and call.args[1].endswith("/executions/recaptcha/config")
+        )
+        self.assertEqual(
+            recaptcha_config.args[2]["config"]["site.key"],
+            "site-key",
+        )
+        self.assertEqual(
+            recaptcha_config.args[2]["config"]["secret.key"],
+            "secret-key",
+        )
 
 
 if __name__ == "__main__":
