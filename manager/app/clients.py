@@ -317,6 +317,16 @@ class KeycloakClient:
             "defaultLocale": "ja",
             "loginTheme": "ztnaas",
             "smtpServer": self.smtp_server(),
+            "browserSecurityHeaders": {
+                "contentSecurityPolicy": (
+                    "frame-src 'self' https://www.google.com "
+                    "https://www.recaptcha.net; "
+                    "frame-ancestors 'self'; object-src 'none';"
+                ),
+                "xFrameOptions": "SAMEORIGIN",
+                "xContentTypeOptions": "nosniff",
+                "referrerPolicy": "no-referrer",
+            },
             **self.passwordless_policy(),
         }
         if realm == "master":

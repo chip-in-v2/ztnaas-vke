@@ -504,6 +504,10 @@ class ManagerApiTests(unittest.TestCase):
         self.assertTrue(realm["registrationAllowed"])
         self.assertTrue(realm["registrationEmailAsUsername"])
         self.assertFalse(realm["duplicateEmailsAllowed"])
+        self.assertIn(
+            "https://www.google.com",
+            realm["browserSecurityHeaders"]["contentSecurityPolicy"],
+        )
         self.assertEqual(smtp["from"], "support@example.com")
         self.assertEqual(smtp["replyTo"], "support@example.com")
         self.assertEqual(smtp["envelopeFrom"], "support@example.com")
