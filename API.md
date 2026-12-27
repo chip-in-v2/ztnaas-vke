@@ -113,10 +113,15 @@ Web UI は OAuth 2.0 Authorization Code + PKCE（S256）を利用します。
   "subject": "keycloak-subject",
   "name": "Example User",
   "email": "user@example.com",
+  "gravatar_url": "https://www.gravatar.com/avatar/<normalized-email-sha256>?s=64&d=404",
   "roles": ["TenantOwner"],
   "realm": "acme"
 }
 ```
+
+`gravatar_url` はメールアドレスをtrim・小文字化した値のSHA-256から生成します。
+メールアドレスをGravatarへ直接送信せず、画像が未登録の場合や取得失敗時はWeb UIが
+ユーザ名のイニシャルを表示します。
 
 ### `DELETE /api/v1/profile`
 

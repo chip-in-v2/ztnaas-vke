@@ -282,6 +282,25 @@ class ManagerApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 422)
 
+    def test_profile_exposes_normalized_gravatar_url(self) -> None:
+        app.dependency_overrides[current_user] = lambda: {
+            "sub": "owner-1",
+            "name": "Taro Yamada",
+            "email": "  Taro@Example.com ",
+            "iss": "https://identity.example.com/auth/realms/master",
+            "realm_access": {"roles": ["TenantOwner"]},
+        }
+
+        response = self.request("GET", "/api/v1/me")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json()["gravatar_url"],
+            "https://www.gravatar.com/avatar/"
+            "3df36ef44a86ba6433126b5899410e5c"
+            "d481163a0f05fa83eef3edf60abe58ac?s=64&d=404",
+        )
+
     @patch("manager.app.main.StepCaClient")
     @patch("manager.app.main.InventoryClient")
     @patch("manager.app.main.KeycloakClient")

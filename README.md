@@ -91,6 +91,7 @@ ManageConsumer <-- TenantUser
 SPN管理システムは `spn-manager.master-on.${ZONE}` で提供するManager APIとWebダッシュボードです。上部ナビゲーションにはロゴとログインユーザ名、プロフィール／ログアウトメニューがあります。折りたたみ式サイドバーから、概要、テナント、サービス、Provider/Consumer、BFF、ユーザを管理できます。
 
 Web UIはReact、TypeScript、Vite、Tailwind CSS、shadcn/ui互換のUIプリミティブで実装し、Managerコンテナから同じオリジンで配信します。認証はKeycloakのOAuth 2.0 Authorization Code + PKCE（S256）です。初回登録・テナント作成は`master` realm、招待されたユーザはtenant realmでログインします。
+ログインユーザにGravatarが登録されている場合、ナビゲーションバーのプロフィールアイコンに表示します。Gravatar未登録または画像取得失敗時はユーザ名のイニシャルを表示し、メールアドレスそのものはGravatarへ送信せず正規化後のSHA-256ハッシュだけを使用します。
 
 主なエンドポイントは `/api/v1/tenants`、`/api/v1/tenants/{tenant}/services`、`.../providers`、`.../consumers`、`.../bffs`、`.../users` です。仕様は[API.md](./API.md)、機械可読なOpenAPIは `/openapi.json`、Swagger UIは `/docs` で参照できます。認証には対象realmで発行されたアクセストークンを使用します。
 

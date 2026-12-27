@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated, Any
 from pathlib import Path
 
@@ -69,10 +70,17 @@ def public_config(settings: SettingsDependency) -> dict[str, str]:
 
 @app.get("/api/v1/me")
 def current_profile(user: User) -> dict[str, Any]:
+    email = user.get("email")
+    gravatar_url = None
+    if email:
+        normalized_email = str(email).strip().lower()
+        email_hash = hashlib.sha256(normalized_email.encode("utf-8")).hexdigest()
+        gravatar_url = f"https://www.gravatar.com/avatar/{email_hash}?s=64&d=404"
     return {
         "subject": user_subject(user),
         "name": user.get("name") or user.get("preferred_username") or user_subject(user),
-        "email": user.get("email"),
+        "email": email,
+        "gravatar_url": gravatar_url,
         "roles": user.get("realm_access", {}).get("roles", []),
         "realm": token_realm(user),
     }

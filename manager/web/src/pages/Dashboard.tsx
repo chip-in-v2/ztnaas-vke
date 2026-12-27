@@ -114,9 +114,7 @@ export function Dashboard({
         </div>
         <details className="group relative">
           <summary className="flex cursor-pointer list-none items-center gap-3 rounded-lg px-3 py-2 hover:bg-slate-900">
-            <span className="grid h-8 w-8 place-items-center rounded-full bg-sky-500/20 text-xs font-semibold text-sky-300">
-              {initials(profile.name)}
-            </span>
+            <ProfileAvatar profile={profile} />
             <span className="hidden text-sm text-slate-200 sm:block">{profile.name}</span>
           </summary>
           <div className="absolute right-0 mt-2 w-56 rounded-xl border border-line bg-panel p-2 shadow-2xl">
@@ -225,6 +223,26 @@ export function Dashboard({
         </main>
       </div>
     </div>
+  );
+}
+
+export function ProfileAvatar({ profile }: { profile: Profile }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const showGravatar = Boolean(profile.gravatar_url) && !imageFailed;
+
+  return (
+    <span className="relative grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-sky-500/20 text-xs font-semibold text-sky-300">
+      <span aria-hidden={showGravatar}>{initials(profile.name)}</span>
+      {showGravatar && (
+        <img
+          src={profile.gravatar_url ?? undefined}
+          alt={`${profile.name}のGravatar`}
+          className="absolute inset-0 h-full w-full object-cover"
+          referrerPolicy="no-referrer"
+          onError={() => setImageFailed(true)}
+        />
+      )}
+    </span>
   );
 }
 

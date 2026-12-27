@@ -2,6 +2,7 @@ export type Profile = {
   subject: string;
   name: string;
   email: string | null;
+  gravatar_url: string | null;
   roles: string[];
   realm: string;
 };
