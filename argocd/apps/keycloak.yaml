@@ -30,6 +30,11 @@ spec:
           - name: ztnaas-theme
             configMap:
               name: keycloak-ztnaas-theme
+              items:
+                - key: theme.properties
+                  path: theme.properties
+                - key: messages_ja.properties
+                  path: messages/messages_ja.properties
         extraVolumeMounts:
           - name: ztnaas-theme
             mountPath: /opt/bitnami/keycloak/themes/ztnaas/login

@@ -356,6 +356,13 @@ class ManagerApiTests(unittest.TestCase):
         def keycloak_response(_method, path, body=None):
             if path == "/realms/master":
                 return {"realm": "master", "registrationAllowed": True}
+            if path.startswith("/realms/master/users?username="):
+                return [{
+                    "id": "admin-id",
+                    "username": "admin",
+                    "emailVerified": True,
+                    "requiredActions": [],
+                }]
             if path.endswith("/roles/TenantOwner"):
                 return {"id": "role-id", "name": "TenantOwner"}
             if path.endswith("/roles/default-roles-master/composites"):
@@ -416,6 +423,10 @@ class ManagerApiTests(unittest.TestCase):
 
         KeycloakClient(settings).ensure_manager_client("master")
 
+        self.assertNotIn(
+            "/realms/master/users/admin-id",
+            [call.args[1] for call in request.call_args_list],
+        )
         update = next(
             call
             for call in request.call_args_list
@@ -559,6 +570,35 @@ class ManagerApiTests(unittest.TestCase):
         self.assertEqual(
             recaptcha_config.args[2]["config"]["secret.key"],
             "secret-key",
+        )
+
+    @patch("manager.app.clients.KeycloakClient.request")
+    def test_keycloak_exempts_recovery_admin_from_onboarding_actions(
+        self, request
+    ) -> None:
+        from manager.app.clients import KeycloakClient
+        from manager.app.config import Settings
+
+        request.return_value = [{
+            "id": "admin-id",
+            "username": "admin",
+            "emailVerified": False,
+            "requiredActions": [
+                "VERIFY_EMAIL",
+                "webauthn-register-passwordless",
+                "CONFIGURE_RECOVERY_AUTHN_CODES",
+            ],
+        }]
+        client = KeycloakClient(Settings.model_validate(self.environment))
+
+        client.ensure_admin_recovery("master")
+
+        update = request.call_args_list[-1]
+        self.assertEqual(update.args[0], "PUT")
+        self.assertTrue(update.args[2]["emailVerified"])
+        self.assertEqual(
+            update.args[2]["requiredActions"],
+            ["CONFIGURE_RECOVERY_AUTHN_CODES"],
         )
 
 

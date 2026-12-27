@@ -213,6 +213,7 @@ class KeycloakClient:
 
     def ensure_manager_client(self, realm: str) -> None:
         if realm == "master":
+            self.ensure_admin_recovery(realm)
             self.ensure_role(realm, "TenantOwner")
             self.ensure_default_role(realm, "TenantOwner")
             self.ensure_registration_flow(realm)
@@ -266,6 +267,40 @@ class KeycloakClient:
                     client,
                 )
         self.ensure_passwordless_required_action(realm)
+
+    def ensure_admin_recovery(self, realm: str) -> None:
+        realm_path = quote(realm, safe="")
+        users = self.request(
+            "GET",
+            f"/realms/{realm_path}/users"
+            f"?username={quote(self.settings.keycloak_admin_user, safe='')}"
+            "&exact=true",
+        ) or []
+        if len(users) != 1:
+            raise UpstreamError(
+                f"Expected one Keycloak recovery admin, found {len(users)}"
+            )
+        admin = users[0]
+        required_actions = [
+            action
+            for action in admin.get("requiredActions", [])
+            if action
+            not in {"VERIFY_EMAIL", "webauthn-register-passwordless"}
+        ]
+        if (
+            admin.get("emailVerified")
+            and admin.get("requiredActions") == required_actions
+        ):
+            return
+        self.request(
+            "PUT",
+            f"/realms/{realm_path}/users/{quote(admin['id'], safe='')}",
+            {
+                **admin,
+                "emailVerified": True,
+                "requiredActions": required_actions,
+            },
+        )
 
     def realm_settings(self, realm: str) -> dict[str, Any]:
         settings: dict[str, Any] = {

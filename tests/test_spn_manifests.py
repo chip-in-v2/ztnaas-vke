@@ -102,6 +102,13 @@ class SpnManifestTests(unittest.TestCase):
             values["extraVolumeMounts"][0]["mountPath"],
             "/opt/bitnami/keycloak/themes/ztnaas/login",
         )
+        self.assertEqual(
+            values["extraVolumes"][0]["configMap"]["items"][1],
+            {
+                "key": "messages_ja.properties",
+                "path": "messages/messages_ja.properties",
+            },
+        )
         self.assertIn(
             "doRegister=新規テナントオーナ登録",
             values["extraDeploy"][0]["data"]["messages_ja.properties"],
