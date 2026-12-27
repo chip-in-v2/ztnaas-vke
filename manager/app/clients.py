@@ -224,6 +224,13 @@ class KeycloakClient:
         desired_realm = self.realm_settings(realm)
         changed = False
         for field, value in desired_realm.items():
+            if field == "attributes":
+                existing_attributes = realm_representation.get("attributes") or {}
+                merged_attributes = {**existing_attributes, **value}
+                if existing_attributes != merged_attributes:
+                    realm_representation["attributes"] = merged_attributes
+                    changed = True
+                continue
             if realm_representation.get(field) != value:
                 realm_representation[field] = value
                 changed = True
@@ -317,6 +324,9 @@ class KeycloakClient:
             "defaultLocale": "ja",
             "loginTheme": "ztnaas",
             "smtpServer": self.smtp_server(),
+            "attributes": {
+                "frontendUrl": f"{self.settings.public_url}/auth",
+            },
             "browserSecurityHeaders": {
                 "contentSecurityPolicy": (
                     "frame-src 'self' https://www.google.com "

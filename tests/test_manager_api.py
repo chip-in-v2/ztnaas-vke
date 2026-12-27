@@ -504,6 +504,10 @@ class ManagerApiTests(unittest.TestCase):
         self.assertTrue(realm["registrationAllowed"])
         self.assertTrue(realm["registrationEmailAsUsername"])
         self.assertFalse(realm["duplicateEmailsAllowed"])
+        self.assertEqual(
+            realm["attributes"]["frontendUrl"],
+            "https://spn-manager.master-on.example.com/auth",
+        )
         self.assertIn(
             "https://www.google.com",
             realm["browserSecurityHeaders"]["contentSecurityPolicy"],
