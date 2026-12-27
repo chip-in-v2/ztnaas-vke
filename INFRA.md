@@ -111,7 +111,9 @@ FLUO を使用する。（未執筆）
    - SSMノード用ロールにはTerraformで `AmazonSESFullAccess` も付与します。
 4. **Amazon SES**
    - `ZONE` に既存のMX、SPF、DKIM、DMARCレコードを残したまま開始しないでください。移行時は既存メールシステムとの役割重複を先に解消します。Cloudflare Email RoutingがapexのMX/SPFレコードを管理します。
-   - Amazon SESコンソールで `ZONE` の **ID の作成（Create identity）** を行い、表示されたドメイン検証およびDKIMレコードをCloudflare DNSへ追加して検証します。SES IDの作成とドメイン検証はTerraformに含めません。SESのカスタムMAIL FROMはapexを重複して設定せず、送信時はSESのEasy DKIMでDKIM署名します。
+   - Amazon SESコンソールで東京リージョン (`ap-northeast-1`) を選び、`ZONE` の **ID の作成（Create identity）** を行います。Identity typeは **Domain**、DKIMはEasy DKIMの既定設定を使用し、表示された3つのCNAMEをCloudflare DNSへ追加してVerifiedを確認します。
+   - 作成画面の **デフォルト設定セットの割り当て**、**テナントに割り当てる**、**カスタム MAIL FROM ドメインの使用** は指定不要です。設定セットはイベント収集を導入するまで不要、Tenant機能もこのシステムでは未使用です。カスタムMAIL FROMを設定すると別サブドメインのMX/SPFが必要になるため、今回はSESの標準MAIL FROMを使用します。
+   - TerraformはSES identityを作成・検証しません。AWSコンソールでのDomain identity作成と、表示されたDKIM CNAMEのCloudflareへの登録は初回だけ手動で行います。
    - **本番稼働用アクセスのリクエスト（Request production access）** もAWSコンソールから実施し、Terraform適用と同時には実行しません。Sandboxの間は検証先アドレス以外へ送信できません。
    - IAMコンソールでSES送信用ユーザを作成するか、SESコンソールの「SMTP設定」からSMTP認証情報を作成します。送信専用のインラインポリシーで `ses:SendEmail` と `ses:SendRawEmail` だけを許可し、Resourceは `"*"` にします。アクセスキー発行時に表示・CSVダウンロードできるSMTPユーザ名とSMTPパスワードを `SMTP_USER_NAME`、`SMTP_PASSWORD` に設定します。通常のIAMアクセスキーSecretではなく、SMTPへ変換されたパスワードを使用します。
 5. **Google reCAPTCHA**
