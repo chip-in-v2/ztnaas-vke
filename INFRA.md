@@ -101,12 +101,24 @@ FLUO を使用する。（未執筆）
 2. **Cloudflare の設定**
    - Cloudflare の管理画面から対象のドメイン (`ZONE`) のDNSゾーンが管理されていることを確認します。
    - Cloudflare の「ダッシュボード」 > 「設定」 > 「アカウント設定.Access管理.アカウントトークン」から API トークンを作成します。（「ユーザ設定.API認証情報.APIトークン」は別のものです。混同しないように注意してください）
-   - トークンには **Zone:Read** および **DNS:Edit** の権限を付与してください。
+   - トークン編集画面の **Permissions (権限)** では、既存のZoneポリシーに加えて **Add policy (ポリシーを追加)** → **Account / Email Routing Addresses / Edit** と **Account / Email Routing Addresses / Read** を追加し、**Account Resources** で対象アカウントを選択してください。Zoneポリシーには **Zone:Read**、**DNS:Edit**、**Email Routing Rules:Read/Edit**、**Zone Settings:Read/Edit** を付与します。`/accounts/{account_id}/email/routing/addresses` はZoneポリシーだけでは認証されず、必ずAccountポリシーとして追加する必要があります。設定変更後、トークンを再発行した場合はCodespacesの `CLOUDFLARE_ACCESS_TOKEN` も更新してください。
    - アカウント ID と発行した API トークンを控えておきます。
+   - `ZONE` には、Terraform適用前に既存のMX、SPF、DKIM、DMARCレコードがない状態にしてください。Terraform がCloudflare Email RoutingのDNSレコードを設定します。
 3. **AWS (SSM Agent 用 IAM ユーザー / ロール)**
    - サーバへの SSH 接続や k3s API へのアクセスを AWS SSM Session Manager 経由で行うため、AWS アカウント上に IAM ユーザーとロールを準備します。
    - 詳細な手順は [SSM-AGENT.md](./SSM-AGENT.md) を参照してください。
    - Codespaces から AssumeRole 専用で使用する IAM ユーザー (`codespace-access`) のアクセスキー (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`) と、SSM 操作用のロール (`SSMAgentProvisioner`) の ARN (`AWS_ROLE_ARN`) を控えておきます。
+   - SSMノード用ロールにはTerraformで `AmazonSESFullAccess` も付与します。
+4. **Amazon SES**
+   - `ZONE` に既存のMX、SPF、DKIM、DMARCレコードを残したまま開始しないでください。移行時は既存メールシステムとの役割重複を先に解消します。Cloudflare Email RoutingがapexのMX/SPFレコードを管理します。
+   - Amazon SESコンソールで `ZONE` の **ID の作成（Create identity）** を行い、表示されたドメイン検証およびDKIMレコードをCloudflare DNSへ追加して検証します。SES IDの作成とドメイン検証はTerraformに含めません。SESのカスタムMAIL FROMはapexを重複して設定せず、送信時はSESのEasy DKIMでDKIM署名します。
+   - **本番稼働用アクセスのリクエスト（Request production access）** もAWSコンソールから実施し、Terraform適用と同時には実行しません。Sandboxの間は検証先アドレス以外へ送信できません。
+   - IAMコンソールでSES送信用ユーザを作成するか、SESコンソールの「SMTP設定」からSMTP認証情報を作成します。送信専用のインラインポリシーで `ses:SendEmail` と `ses:SendRawEmail` だけを許可し、Resourceは `"*"` にします。アクセスキー発行時に表示・CSVダウンロードできるSMTPユーザ名とSMTPパスワードを `SMTP_USER_NAME`、`SMTP_PASSWORD` に設定します。通常のIAMアクセスキーSecretではなく、SMTPへ変換されたパスワードを使用します。
+5. **Google reCAPTCHA**
+   - [Google reCAPTCHA Admin Console](https://www.google.com/recaptcha/admin/create) で **Challenge (v2)** > **「I'm not a robot」 Checkbox** を作成します。Keycloak標準の登録フォーム用 reCAPTCHA execution はv2 checkboxを前提とします。
+   - Label には識別しやすい名前（例: `ZTNaaS production`）を指定し、Domains に `https://` やパスを付けず `spn-manager.master-on.${ZONE}` だけを登録します。
+   - Site Key を `KEYCLOAK_RECAPTCHA_SITE_KEY`、Secret Key を `KEYCLOAK_RECAPTCHA_SECRET_KEY` として控えます。両方ともGoogleが発行するペアであり、ランダム生成した値は使用できません。Site Keyはブラウザへ配布される公開値ですが、Secret Keyはブラウザへ配布せずCodespaces SecretおよびKubernetes Secretとして扱います。
+   - `ZONE` または `STAGE` ごとに別のManagerホスト名を使用する場合は、各ドメインを同じreCAPTCHA設定へ追加するか、環境ごとにキーを発行して使い分けます。
 
 ### 2. GitHub Codespaces の起動と環境変数設定
 
@@ -120,7 +132,12 @@ FLUO を使用する。（未執筆）
 |AWS_MFA_SERIAL|`codespace-access` に割り当てた仮想MFAデバイスのARN|arn:aws:iam::123456789012:mfa/codespace-access|必須|
 |AWS_REGION|SSM Agent を登録する AWS リージョン|`ap-northeast-1`|必須|
 |CLOUDFLARE_ACCOUNT_ID|Cloudflare のアカウントID|be591f7..c14|必須|
-|CLOUDFLARE_ACCESS_TOKEN|Cloudflare API アクセストークン (Zone:Read + DNS:Edit 権限)|cfat_v..x14|必須|
+|CLOUDFLARE_ACCESS_TOKEN|Cloudflare API アクセストークン (DNS + Email Routing権限)|cfat_v..x14|必須|
+|SUPPORT_EMAIL|`support@${ZONE}` からCloudflare Email Routingで転送する実際の受信先。Let's Encryptのアカウント登録にも使用します。|`ops@example.net`|必須|
+|SMTP_USER_NAME|Amazon SESのSMTPユーザ名|`AKIA...`|必須|
+|SMTP_PASSWORD|Amazon SESのSMTPパスワード|`...`|必須|
+|KEYCLOAK_RECAPTCHA_SITE_KEY|テナントオーナ登録のreCAPTCHAサイトキー|`6Lc...`|必須|
+|KEYCLOAK_RECAPTCHA_SECRET_KEY|テナントオーナ登録のreCAPTCHAシークレットキー|`6Lc...`|必須|
 |STAGE|本番環境の場合は production を指定し、検証環境の場合は staging を指定する |staging|production|
 |AUTO_SHUTDOWN_AT_UTC|毎日自動シャットダウンする時刻 (UTC)。systemd OnCalendar 形式 (例: `11:00:00` = 20:00 JST)。未設定の場合は自動シャットダウンなし。|11:00:00|なし|
 |VULTR_API_KEY|Vultr API のキー|23DF..X14|必須|
@@ -135,7 +152,6 @@ JWKプロビジョナーの暗号化秘密鍵は `step-ca` の `/provisioners/{J
 |ZONE|システムのアプリケーションをDNS登録するゾーンゾーン配下の `-on` で終わる名前は Chip-in-v2 で使用するため、そのような名前が登録されていてはならない。|`example.com`|必須|
 |VULTR_SERVER_PLAN|Vultr のサーバのプラン名|`voc-g-8c-32gb-160s-amd`|`vc2-6c-16gb`|
 |CONSOLE_PASSWORD_HASH|noVNC緊急ログイン用の`core`ユーザーパスワードのSHA-512-cryptハッシュ。平文パスワードを登録しない|`$6$...`|任意|
-|ACME_EMAIL|証明書発行通知に使用するメールアドレス|`admin@example.com`|`admin@chip-in.net`|
 
 なお、Codespaces の変数名は小文字が禁止されているため、環境変数名も大文字のみとしています。terraform で利用する変数については postCreateCommand から呼び出されるスクリプトで TF_VAR_ を接頭辞として小文字化した環境変数に転記されます。
 
@@ -198,6 +214,16 @@ kubectl には SSM Agent 経由でアクセスします。
 管理者パスワードはCodespaces Secretsから受け取らず、`install-infra-apps.py` がKubernetes Secretとしてランダム生成します。Secretが既に存在する場合は値を維持するため、再実行してもパスワードは変更されません。Argo CDはチャートが生成する内部用 `argocd-initial-admin-secret` の値を、同一namespaceの `initial-admin-secret` へ複製します。
 
 Keycloak PostgreSQL、Manager PostgreSQLのアプリユーザ、Manager PostgreSQLの `postgres` 管理ユーザも、CodespacesではなくKubernetes Secret内で別々にランダム生成します。Keycloak DBは `identity/keycloak-db`、Manager DBは `manager/manager-db` を使用し、既存Secretがある場合は値を保持します。管理者パスワードとは異なる値が生成されます。
+
+Amazon SESのSMTP認証情報とreCAPTCHAキーは `spn/manager-api` Kubernetes Secretへ登録し、Manager Podからのみ環境変数として参照します。Managerはrealm作成時とMaster設定時にKeycloakへSMTPサーバ、送信元 `support@${ZONE}`、返信先、エラー返信先を設定します。パスワードはGitに保存しません。
+
+ボットによるユーザ登録を防止するため、セルフ登録を許可するのは `master` realmだけです。通常のtenant realmではセルフ登録を無効化し、TenantOwnerからの招待経由でのみユーザを登録できます。`master` realmの新規テナントオーナ登録では、標準のregistration flowをコピーし、パスワード作成executionを削除してGoogle reCAPTCHAを `REQUIRED` とします。コピー元にreCAPTCHA executionがない場合はManagerが追加します。必要なproviderを利用できない場合やキーが設定されていない場合は、登録設定を不完全なまま有効化せずエラーとして停止します。
+
+Master登録フォームの入力項目はメールアドレス、姓、名です。`registrationEmailAsUsername`によりメールアドレスがKeycloakの `username` となり、登録後は `TenantOwner` のdefault roleを付与します。reCAPTCHA通過後はメール所有確認（`VERIFY_EMAIL`）とWebAuthn passwordless登録を順に完了し、初回ログインへ進みます。WebAuthn policyは常駐鍵（discoverable credential）と利用者確認を必須にします。実際にWindows Hello、Google パスワードマネージャ、iCloudキーチェーン、USBセキュリティキー、他端末のQRコードのどれを使えるかは、ブラウザ・OS・認証器のWebAuthn対応範囲に依存します。
+
+Terraformは `support@${ZONE}` を `SUPPORT_EMAIL` へ転送するCloudflare Email Routing address/rule/DNSを管理します。Email RoutingのDNS有効化は `zone_id` だけを指定し、Cloudflareが対象ゾーンのapexとして解釈します。`name = ${ZONE}` を指定すると、Provider/APIが「`ZONE` のサブドメインでなければならない」として422を返すため指定しません。SMTP送信はAmazon SESの `email-smtp.${AWS_REGION}.amazonaws.com:587`、STARTTLS、SMTP認証を使用します。`from`、`replyTo`、SMTP envelope-fromはいずれも `support@${ZONE}` なので、返信とバウンス/エラーはCloudflare Email Routingから `SUPPORT_EMAIL` へ届きます。SESのdomain identity作成、本番稼働用アクセスの申請、SMTP専用IAMユーザ/認証情報の作成は意図的にTerraformへ含めません。
+
+初回適用では、Cloudflareが宛先アドレスのリソース作成後に `SUPPORT_EMAIL` へ確認メールを送ります。メール内の **Verify email address** リンクを開いて承認した後、同じTerraformコマンドを再実行してください。Terraformは作成済みの転送先を再利用し、続けてルールを作成します。未承認の宛先ではCloudflare APIが `2054 Destination address is not verified` を返すため、Terraformだけで確認を自動完了することはできません。メールが届かない場合は迷惑メールを確認し、Cloudflare管理画面のEmail Routingで宛先の状態と確認メール再送信を行ってください。
 
 適用後は ArgoCD が Cilium / cert-manager / step-issuer / Tetragon / FLUO / GreptimeDB / Vector / Grafana / Keycloak / Manager PostgreSQL / SPN core / Manager API とWebダッシュボードを自動デプロイします。ManagerイメージはFastAPIとReact + TypeScript + Viteのマルチステージビルドです。npmの依存バージョンは固定し、lifecycle scriptは実行しません。進捗は以下で確認できます。
 

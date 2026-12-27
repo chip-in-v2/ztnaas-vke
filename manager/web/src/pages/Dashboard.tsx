@@ -674,17 +674,23 @@ function UsersPage({
 }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [role, setRole] = useState("TenantUser");
 
   async function invite(event: FormEvent) {
     event.preventDefault();
     await api.inviteUser(tenant, {
       email,
+      first_name: firstName,
+      last_name: lastName,
       role,
       redirect_uri: `${window.location.origin}/`,
     });
     setOpen(false);
     setEmail("");
+    setFirstName("");
+    setLastName("");
     await refresh();
   }
 
@@ -724,6 +730,8 @@ function UsersPage({
       <Modal open={open} onOpenChange={setOpen} title="ユーザの招待">
         <form className="space-y-4" onSubmit={(event) => void invite(event)}>
           <Field label="メールアドレス"><Input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></Field>
+          <Field label="姓"><Input value={lastName} onChange={(event) => setLastName(event.target.value)} required /></Field>
+          <Field label="名"><Input value={firstName} onChange={(event) => setFirstName(event.target.value)} required /></Field>
           <Field label="役割"><Select value={role} onChange={(event) => setRole(event.target.value)}><option>TenantUser</option><option>TenantManager</option><option>TenantOwner</option></Select></Field>
           <Button className="w-full" type="submit">招待メールを送信</Button>
         </form>

@@ -25,6 +25,11 @@ resource "aws_iam_role_policy_attachment" "ssm_managed_node" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+resource "aws_iam_role_policy_attachment" "ssm_managed_node_ses" {
+  role       = aws_iam_role.ssm_managed_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSESFullAccess"
+}
+
 resource "aws_ssm_activation" "node" {
   count = local.desired_server_count
 
@@ -33,5 +38,8 @@ resource "aws_ssm_activation" "node" {
   iam_role           = aws_iam_role.ssm_managed_node.name
   registration_limit = 1
 
-  depends_on = [aws_iam_role_policy_attachment.ssm_managed_node]
+  depends_on = [
+    aws_iam_role_policy_attachment.ssm_managed_node,
+    aws_iam_role_policy_attachment.ssm_managed_node_ses,
+  ]
 }

@@ -22,7 +22,7 @@ SPN Hub からサーバへの接続は SPN エージェントを経由した逆�
 
 初期IaCは以下の構成で実装されています。
 
-- `terraform/`: Vultr VPC・1/3ノード・Firewall・Container Registry、AWS SSM activation、Cloudflare DNS/GSLB
+- `terraform/`: Vultr VPC・1/3ノード・Firewall・Container Registry、AWS SSM activation、Cloudflare DNS/GSLB/Email Routing、SES利用権限
 - `terraform/templates/`: Jinja2 + Butaneで記述したFlatcar/Ignition設定
 - `scripts/`: 三段階デプロイ、SSMポート転送、kubeconfig取得、Argo CDブートストラップ、破棄を行うPythonツール
 - `argocd/`: Cilium、cert-manager、step-issuer、Tetragon、GreptimeDB、Vector、Grafana、Keycloak、PostgreSQL、SPN core、Manager APIのApp of Apps
@@ -110,6 +110,22 @@ SPN Agent 用のクライアント証明書は環境にかかわらず、step-ca
 
 システムの Web コンソールには Keycloak で認証されたユーザのみアクセスできます。Keycloak は SPN Hub のレルムと同じ名前のレルムでそのテナントのユーザを認証します。つまり、テナントの追加・削除に連動して SPN Hub, Keycloak のレルムが追加・削除されます。
 
+Keycloak のユーザID (`username`) はメールアドレスと同一です。各realmでメールアドレスによるログインと「メールアドレスをユーザ名として使用」を有効化し、同一メールアドレスの重複を禁止します。テナントrealmではセルフ登録を無効化し、Manager経由の招待だけを受け付けます。
+
+### テナントオーナのセルフ登録
+
+初回利用者は `master` realm のログイン画面を開き、日本語表示された `新規テナントオーナ登録` を選択します。入力項目はメールアドレス、姓、名です。ユーザ名の入力はなく、メールアドレスがユーザIDになります。登録フォームにはGoogle reCAPTCHA v2 checkboxを必須表示し、登録時に `TenantOwner` を付与します。メール確認リンクからパスキー登録へ進み、そのままログインできます。
+
+パスキーは discoverable credential（常駐鍵）として登録し、Windows Hello、Google パスワードマネージャ、iCloud キーチェーン、USB セキュリティキー、他端末で表示するQRコードから利用できます。使用できる手段はブラウザ、OS、認証器が対応する WebAuthn/FIDO2 の機能によって決まります。再ログイン時はパスキーの選択を試行し、管理者の復旧用ログインは既存のフォームも残します。一般の新規登録/招待ユーザにはパスワードを作成・更新させません。
+
+Keycloak の標準テーマだけでは登録ボタン文言を realm 単位で上書きできないため、Keycloak chart のConfigMapから `ztnaas` login theme をマウントして日本語文言を差し替えます。
+
+### 招待ユーザ
+
+TenantOwner はメールアドレス、姓、名、ロールを入力して招待します。招待されたユーザの `username` と `email` は入力したメールアドレスになります。招待メールのURLではメール確認後にパスキーを登録し、登録完了後はパスキーでログインします。招待処理は `UPDATE_PASSWORD` required action を送らず、`VERIFY_EMAIL` と `webauthn-register-passwordless` だけを要求します。招待完了のredirect先はManager OIDC clientに紐づけます。
+
+Keycloakの招待・確認・招待受諾メールはAmazon SESのSMTPから送信し、from、返信先、エラー返信先（SMTP envelope-from）は `support@${ZONE}` に設定します。Cloudflare Email Routingが `support@${ZONE}` 宛の返信とバウンスを `SUPPORT_EMAIL` に転送します。TerraformはEmail RoutingとSSMノードロールのSES権限を管理します。SES identity作成、本番稼働用アクセス申請、SMTP IAMユーザ作成はAWSコンソールで行い、SMTPユーザ名とパスワードだけをCodespaces Secretsへ登録します。
+
 ## テナント管理
 
 以下にテナント管理、ユーザ管理のユースケースの手順を示します。
@@ -129,13 +145,13 @@ curl -X POST "https://spn-manager.master-on.${ZONE}/api/v1/tenants" \
 
 ### ユーザ招待手順
 
-TenantOwnerは `POST /api/v1/tenants/{tenant}/users/invite` で招待します。ManagerはKeycloakへユーザを作成してroleを付与し、メール確認・パスワード設定・WebAuthn登録のrequired actionsを送信します。
+TenantOwnerは `POST /api/v1/tenants/{tenant}/users/invite` で招待します。ManagerはKeycloakへ姓・名・メールアドレスを含むユーザを作成してroleを付与し、メール確認・WebAuthn登録のrequired actionsを送信します。
 
 ```bash
 curl -X POST "/api/v1/tenants/acme/users/invite" \
   -H "Authorization: Bearer ${ACCESS_TOKEN}" \
   -H 'Content-Type: application/json' \
-  -d '{"email":"user@example.com","role":"TenantUser","redirect_uri":"https://spn-manager.example.com/login"}'
+  -d '{"email":"user@example.com","first_name":"Taro","last_name":"Yamada","role":"TenantUser","redirect_uri":"https://spn-manager.example.com/login"}'
 ```
 
 `PATCH /api/v1/tenants/{tenant}/users/{userId}` の `enabled` で無効化・有効化し、`DELETE .../users/{userId}` で削除します。ユーザ一覧は同じプレフィックスの `GET /users` です。TenantOwner/TenantManagerのみ管理操作を実行でき、TenantUserは閲覧のみ可能です。

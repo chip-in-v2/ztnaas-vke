@@ -276,14 +276,17 @@ TenantOwner のみ実行できます。
 ```json
 {
   "email": "user@example.com",
+  "first_name": "Taro",
+  "last_name": "Yamada",
   "role": "TenantUser",
   "redirect_uri": "https://spn-manager.master-on.example.com/"
 }
 ```
 
 Role は `TenantOwner`、`TenantManager`、`TenantUser` のいずれかです。
-Keycloak はメール検証、パスワード更新、WebAuthn 登録を required action として
-送信します。レスポンスは `202 {"status":"invitation-sent"}` です。
+Keycloak はメール検証と WebAuthn 登録を required action として送信します。
+メールアドレスがKeycloakのユーザIDになります。レスポンスは
+`202 {"status":"invitation-sent"}` です。
 
 ### `PATCH /api/v1/tenants/{tenant_name}/users/{user_id}`
 

@@ -15,6 +15,15 @@ class Settings(BaseModel):
     zone: str = Field(alias="ZONE")
     cloudflare_api_token: str = Field(alias="CLOUDFLARE_ACCESS_TOKEN")
     cloudflare_zone_id: str = Field(alias="CLOUDFLARE_ZONE_ID")
+    aws_region: str = Field(alias="AWS_REGION")
+    smtp_user_name: str = Field(min_length=1, alias="SMTP_USER_NAME")
+    smtp_password: str = Field(min_length=1, alias="SMTP_PASSWORD")
+    recaptcha_site_key: str = Field(
+        min_length=1, alias="KEYCLOAK_RECAPTCHA_SITE_KEY"
+    )
+    recaptcha_secret_key: str = Field(
+        min_length=1, alias="KEYCLOAK_RECAPTCHA_SECRET_KEY"
+    )
     stage: str = Field("staging", alias="STAGE")
     step_ca_url: str = Field(alias="STEP_CA_URL")
     step_ca_fingerprint: str = Field(alias="STEP_CA_FINGERPRINT")

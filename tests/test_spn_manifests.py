@@ -98,6 +98,23 @@ class SpnManifestTests(unittest.TestCase):
         )
         self.assertTrue(values["global"]["security"]["allowInsecureImages"])
         self.assertEqual(values["httpRelativePath"], "/auth/")
+        self.assertEqual(
+            values["extraVolumeMounts"][0]["mountPath"],
+            "/opt/bitnami/keycloak/themes/ztnaas/login",
+        )
+        self.assertIn(
+            "doRegister=新規テナントオーナ登録",
+            values["extraDeploy"][0]["data"]["messages_ja.properties"],
+        )
+
+    def test_email_routing_uses_zone_apex_without_explicit_name(self) -> None:
+        email_tf = (ROOT / "terraform/email.tf").read_text(encoding="utf-8")
+        dns_resource = email_tf.split(
+            'resource "cloudflare_email_routing_dns" "support" {', 1
+        )[1].split("}", 1)[0]
+
+        self.assertIn("zone_id = var.cloudflare_zone_id", dns_resource)
+        self.assertNotIn("name", dns_resource)
 
 
 if __name__ == "__main__":

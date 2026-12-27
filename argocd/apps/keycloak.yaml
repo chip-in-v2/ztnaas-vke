@@ -26,6 +26,26 @@ spec:
         production: true
         proxyHeaders: xforwarded
         httpRelativePath: /auth/
+        extraVolumes:
+          - name: ztnaas-theme
+            configMap:
+              name: keycloak-ztnaas-theme
+        extraVolumeMounts:
+          - name: ztnaas-theme
+            mountPath: /opt/bitnami/keycloak/themes/ztnaas/login
+            readOnly: true
+        extraDeploy:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: keycloak-ztnaas-theme
+              namespace: identity
+            data:
+              theme.properties: |
+                parent=keycloak
+                import=common/keycloak
+              messages_ja.properties: |
+                doRegister=新規テナントオーナ登録
         replicaCount: 1
         service:
           type: ClusterIP

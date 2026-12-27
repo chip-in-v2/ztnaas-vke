@@ -96,6 +96,7 @@ def terraform_environment(extra: dict[str, str] | None = None) -> dict[str, str]
             "TF_VAR_cloudflare_access_token": require_environment(
                 "CLOUDFLARE_ACCESS_TOKEN"
             ),
+            "TF_VAR_support_email": require_environment("SUPPORT_EMAIL"),
             "TF_VAR_step_ca_url": require_environment("STEP_CA_URL"),
             "TF_VAR_step_ca_fingerprint": require_environment(
                 "STEP_CA_FINGERPRINT"
@@ -304,23 +305,47 @@ def resolve_ssm_instance_id(environment: dict[str, str]) -> str:
             "aws",
             "ssm",
             "describe-instance-information",
-            "--filters",
-            "Key=PingStatus,Values=Online",
             "--output",
             "json",
         ],
         environment=environment,
         capture_output=True,
     )
-    matches = [
+    instances = json.loads(result.stdout).get("InstanceInformationList", [])
+    named_matches = [
         item
-        for item in json.loads(result.stdout).get("InstanceInformationList", [])
+        for item in instances
         if item.get("ComputerName") == computer_name
     ]
+    matches = [
+        item
+        for item in named_matches
+        if item.get("PingStatus") == "Online"
+    ]
     if len(matches) != 1:
+        if named_matches:
+            statuses = ", ".join(
+                f"{item.get('InstanceId', 'unknown')}:"
+                f"{item.get('PingStatus', 'unknown')}"
+                for item in named_matches
+            )
+            detail = f"matching instances have status {statuses}"
+        else:
+            visible_names = sorted(
+                {
+                    str(item.get("ComputerName"))
+                    for item in instances
+                    if item.get("ComputerName")
+                }
+            )
+            detail = (
+                f"visible managed instances are {', '.join(visible_names)}"
+                if visible_names
+                else "no managed instances are visible in the configured region"
+            )
         raise RuntimeError(
             f"Expected one online SSM instance named {computer_name}, "
-            f"found {len(matches)}"
+            f"found {len(matches)}; {detail}"
         )
     return str(matches[0]["InstanceId"])
 

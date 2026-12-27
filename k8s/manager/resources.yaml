@@ -100,6 +100,31 @@ spec:
                 secretKeyRef:
                   name: manager-api
                   key: cloudflare-zone-id
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: manager-api
+                  key: aws-region
+            - name: SMTP_USER_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: manager-api
+                  key: smtp-user-name
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: manager-api
+                  key: smtp-password
+            - name: KEYCLOAK_RECAPTCHA_SITE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: manager-api
+                  key: recaptcha-site-key
+            - name: KEYCLOAK_RECAPTCHA_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: manager-api
+                  key: recaptcha-secret-key
             - name: STAGE
               valueFrom:
                 secretKeyRef:

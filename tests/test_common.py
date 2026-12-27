@@ -1,3 +1,4 @@
+import json
 import os
 import unittest
 import urllib.error
@@ -44,6 +45,7 @@ class CommonEnvironmentTests(unittest.TestCase):
             "AWS_REGION": "ap-northeast-1",
             "CLOUDFLARE_ACCOUNT_ID": "account-id",
             "CLOUDFLARE_ACCESS_TOKEN": "cloudflare-token",
+            "SUPPORT_EMAIL": "ops@example.net",
             "STEP_CA_URL": "https://ca.example.com",
             "STEP_CA_FINGERPRINT": "fingerprint",
             "TF_VAR_vultr_region": "",
@@ -52,6 +54,31 @@ class CommonEnvironmentTests(unittest.TestCase):
             environment = terraform_environment()
 
         self.assertEqual(environment["TF_VAR_vultr_region"], "nrt")
+
+    @patch("scripts.common.run")
+    def test_ssm_lookup_reports_visible_connection_status(self, run) -> None:
+        run.return_value.stdout = json.dumps(
+            {
+                "InstanceInformationList": [
+                    {
+                        "InstanceId": "mi-staging",
+                        "ComputerName": "ztnaas-staging-1",
+                        "PingStatus": "ConnectionLost",
+                    }
+                ]
+            }
+        )
+
+        with (
+            patch.dict(os.environ, {"STAGE": "staging"}),
+            self.assertRaisesRegex(
+                RuntimeError,
+                "mi-staging:ConnectionLost",
+            ),
+        ):
+            from scripts.common import resolve_ssm_instance_id
+
+            resolve_ssm_instance_id({"AWS_REGION": "ap-northeast-1"})
 
 
 class RequestJsonTests(unittest.TestCase):

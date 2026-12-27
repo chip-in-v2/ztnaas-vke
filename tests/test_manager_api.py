@@ -40,6 +40,11 @@ class ManagerApiTests(unittest.TestCase):
             "ZONE": "example.com",
             "CLOUDFLARE_ACCESS_TOKEN": "token",
             "CLOUDFLARE_ZONE_ID": "zone-id",
+            "AWS_REGION": "ap-northeast-1",
+            "SMTP_USER_NAME": "smtp-user",
+            "SMTP_PASSWORD": "smtp-password",
+            "KEYCLOAK_RECAPTCHA_SITE_KEY": "site-key",
+            "KEYCLOAK_RECAPTCHA_SECRET_KEY": "secret-key",
             "STAGE": "staging",
             "STEP_CA_URL": "https://ca.example.com",
             "STEP_CA_FINGERPRINT": "fingerprint",
@@ -146,6 +151,8 @@ class ManagerApiTests(unittest.TestCase):
             "/api/v1/tenants/acme/users/invite",
             json={
                 "email": "user@example.com",
+                "first_name": "Taro",
+                "last_name": "Yamada",
                 "role": "TenantUser",
                 "redirect_uri": "https://manager.example.com/login",
             },
@@ -170,6 +177,21 @@ class ManagerApiTests(unittest.TestCase):
         keycloak.return_value.delete_user.assert_called_once_with(
             "acme", "user-1"
         )
+
+    def test_rejects_invalid_invitation_email(self) -> None:
+        response = self.request(
+            "POST",
+            "/api/v1/tenants/acme/users/invite",
+            json={
+                "email": "not-an-email",
+                "first_name": "Taro",
+                "last_name": "Yamada",
+                "role": "TenantUser",
+                "redirect_uri": "https://manager.example.com/login",
+            },
+        )
+
+        self.assertEqual(response.status_code, 422)
 
     @patch("manager.app.main.StepCaClient")
     @patch("manager.app.main.InventoryClient")
@@ -324,16 +346,52 @@ class ManagerApiTests(unittest.TestCase):
         from manager.app.clients import KeycloakClient
         from manager.app.config import Settings
 
-        request.side_effect = [
-            {"realm": "master", "registrationAllowed": True},
-            [{
-                "id": "client-id",
-                "redirectUris": ["https://spn-manager.master-on.example.com/callback"],
-                "webOrigins": ["https://spn-manager.master-on.example.com"],
-                "attributes": {"pkce.code.challenge.method": "S256"},
-            }],
-            None,
-        ]
+        client = {
+            "id": "client-id",
+            "redirectUris": ["https://spn-manager.master-on.example.com/callback"],
+            "webOrigins": ["https://spn-manager.master-on.example.com"],
+            "attributes": {"pkce.code.challenge.method": "S256"},
+        }
+
+        def keycloak_response(_method, path, body=None):
+            if path == "/realms/master":
+                return {"realm": "master", "registrationAllowed": True}
+            if path.endswith("/roles/TenantOwner"):
+                return {"id": "role-id", "name": "TenantOwner"}
+            if path.endswith("/roles/default-roles-master/composites"):
+                return [{"id": "role-id", "name": "TenantOwner"}]
+            if path.endswith("/authentication/flows"):
+                return [
+                    {"alias": "ZTNaaS tenant owner registration"},
+                    {"alias": "ZTNaaS browser passwordless"},
+                ]
+            if path.endswith(
+                "/authentication/flows/"
+                "ZTNaaS%20tenant%20owner%20registration/executions"
+            ):
+                return [
+                    {
+                        "id": "recaptcha",
+                        "providerId": "registration-recaptcha-action",
+                        "requirement": "REQUIRED",
+                    }
+                ]
+            if path.endswith(
+                "/authentication/flows/"
+                "ZTNaaS%20browser%20passwordless/executions"
+            ):
+                return [
+                    {
+                        "id": "passkey",
+                        "providerId": "webauthn-authenticator-passwordless",
+                        "requirement": "ALTERNATIVE",
+                    }
+                ]
+            if path.startswith("/realms/master/clients?clientId="):
+                return [client]
+            return None
+
+        request.side_effect = keycloak_response
         settings = Settings.model_validate(
             {
                 **self.environment,
@@ -343,8 +401,12 @@ class ManagerApiTests(unittest.TestCase):
 
         KeycloakClient(settings).ensure_manager_client("master")
 
-        update = request.call_args_list[-1]
-        self.assertEqual(update.args[0], "PUT")
+        update = next(
+            call
+            for call in request.call_args_list
+            if call.args[0] == "PUT"
+            and call.args[1] == "/realms/master/clients/client-id"
+        )
         self.assertIn(
             "https://spn-manager.master-on.example.com/",
             update.args[2]["redirectUris"],
@@ -353,6 +415,120 @@ class ManagerApiTests(unittest.TestCase):
             update.args[2]["attributes"]["post.logout.redirect.uris"],
             "https://spn-manager.master-on.example.com/",
         )
+
+    @patch("manager.app.clients.KeycloakClient.request")
+    @patch("manager.app.clients.KeycloakClient.admin_token", return_value="token")
+    @patch("manager.app.clients.httpx.post")
+    def test_keycloak_invitation_registers_passkey_without_password(
+        self, post, _admin_token, request
+    ) -> None:
+        from manager.app.clients import KeycloakClient
+        from manager.app.config import Settings
+
+        post.return_value = Mock(
+            status_code=201,
+            headers={"Location": "http://keycloak/admin/realms/acme/users/user-1"},
+            text="",
+        )
+        request.return_value = {"id": "role-id", "name": "TenantUser"}
+        settings = Settings.model_validate(self.environment)
+
+        KeycloakClient(settings).create_user(
+            "acme",
+            "user@example.com",
+            "Taro",
+            "Yamada",
+            "TenantUser",
+            "https://spn-manager.master-on.example.com/",
+        )
+
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["username"], "user@example.com")
+        self.assertEqual(payload["email"], "user@example.com")
+        self.assertEqual(payload["firstName"], "Taro")
+        self.assertEqual(payload["lastName"], "Yamada")
+        self.assertEqual(
+            payload["requiredActions"],
+            ["VERIFY_EMAIL", "webauthn-register-passwordless"],
+        )
+        execute_actions = next(
+            call
+            for call in request.call_args_list
+            if "execute-actions-email" in call.args[1]
+        )
+        self.assertEqual(
+            execute_actions.args[2],
+            ["VERIFY_EMAIL", "webauthn-register-passwordless"],
+        )
+        self.assertIn("client_id=ztnaas-manager", execute_actions.args[1])
+
+    def test_keycloak_smtp_and_identity_settings_use_email_username(self) -> None:
+        from manager.app.clients import KeycloakClient
+        from manager.app.config import Settings
+
+        settings = Settings.model_validate({
+            **self.environment,
+            "SMTP_USER_NAME": "smtp-user",
+            "SMTP_PASSWORD": "smtp-password",
+        })
+        client = KeycloakClient(settings)
+
+        realm = client.realm_settings("master")
+        smtp = realm["smtpServer"]
+        self.assertTrue(realm["registrationAllowed"])
+        self.assertTrue(realm["registrationEmailAsUsername"])
+        self.assertFalse(realm["duplicateEmailsAllowed"])
+        self.assertEqual(smtp["from"], "support@example.com")
+        self.assertEqual(smtp["replyTo"], "support@example.com")
+        self.assertEqual(smtp["envelopeFrom"], "support@example.com")
+        self.assertEqual(smtp["user"], "smtp-user")
+        self.assertEqual(
+            realm["webAuthnPolicyPasswordlessRequireResidentKey"],
+            "Yes",
+        )
+
+    @patch("manager.app.clients.KeycloakClient.request")
+    def test_keycloak_adds_missing_registration_recaptcha(self, request) -> None:
+        from manager.app.clients import KeycloakClient
+        from manager.app.config import Settings
+
+        executions_reads = 0
+
+        def keycloak_response(_method, path, body=None):
+            nonlocal executions_reads
+            if path.endswith("/authentication/flows"):
+                return [{"alias": "ZTNaaS tenant owner registration"}]
+            if path.endswith(
+                "/authentication/flows/"
+                "ZTNaaS%20tenant%20owner%20registration/executions"
+            ):
+                executions_reads += 1
+                if executions_reads == 1:
+                    return []
+                return [{
+                    "id": "recaptcha",
+                    "providerId": "registration-recaptcha-action",
+                    "requirement": "DISABLED",
+                }]
+            return None
+
+        request.side_effect = keycloak_response
+        client = KeycloakClient(Settings.model_validate(self.environment))
+
+        client.ensure_registration_flow("master")
+
+        self.assertTrue(any(
+            call.args[0] == "POST"
+            and call.args[1].endswith("/executions/execution")
+            and call.args[2] == {"provider": "registration-recaptcha-action"}
+            for call in request.call_args_list
+        ))
+        self.assertTrue(any(
+            call.args[0] == "PUT"
+            and call.args[2]["requirement"] == "REQUIRED"
+            for call in request.call_args_list
+            if call.args[0] == "PUT"
+        ))
 
 
 if __name__ == "__main__":

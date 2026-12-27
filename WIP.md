@@ -145,7 +145,7 @@ Confirmed decisions:
 - Served at `/auth` behind the SPN Gateway.
 - A tenant creation call creates a same-named Keycloak realm.
 - Realm roles: `TenantOwner`, `TenantManager`, `TenantUser`.
-- User invitation uses Keycloak required actions: email verification, password update, WebAuthn registration.
+- User invitation uses Keycloak required actions: email verification and WebAuthn registration; passwords are not created.
 
 ### Certificate and identity flow
 

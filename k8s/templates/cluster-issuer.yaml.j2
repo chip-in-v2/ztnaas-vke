@@ -4,7 +4,7 @@ metadata:
   name: ztnaas-issuer
 spec:
   acme:
-    email: "{{ acme_email }}"
+    email: "{{ support_email }}"
 {% if stage == "production" %}
     server: https://acme-v02.api.letsencrypt.org/directory
 {% else %}

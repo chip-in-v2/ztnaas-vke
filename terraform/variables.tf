@@ -43,8 +43,18 @@ variable "cloudflare_account_id" {
 
 variable "cloudflare_access_token" {
   type        = string
-  description = "Cloudflare API token with Zone:Read and DNS:Edit access."
+  description = "Cloudflare API token with DNS and Email Routing access."
   sensitive   = true
+}
+
+variable "support_email" {
+  type        = string
+  description = "Destination mailbox for support@ZONE through Cloudflare Email Routing."
+
+  validation {
+    condition     = can(regex("^[^@]+@[^@]+\\.[^@]+$", var.support_email))
+    error_message = "support_email must be a valid email address."
+  }
 }
 
 variable "vultr_api_key" {

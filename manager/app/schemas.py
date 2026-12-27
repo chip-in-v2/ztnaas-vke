@@ -44,7 +44,13 @@ class ServiceUpdate(BaseModel):
 
 
 class UserInvite(BaseModel):
-    email: str = Field(min_length=3, max_length=320)
+    email: str = Field(
+        min_length=3,
+        max_length=320,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+    )
+    first_name: str = Field(min_length=1, max_length=200)
+    last_name: str = Field(min_length=1, max_length=200)
     role: str = Field(pattern=r"^(TenantOwner|TenantManager|TenantUser)$")
     redirect_uri: str = Field(pattern=r"^https://")
 

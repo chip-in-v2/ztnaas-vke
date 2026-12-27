@@ -212,6 +212,11 @@ class InitialAdminSecretTests(unittest.TestCase):
             "JWK_PROVISIONER_PASSWORD": "jwk-password",
             "ZONE": "example.com",
             "CLOUDFLARE_ACCESS_TOKEN": "cloudflare-token",
+            "AWS_REGION": "ap-northeast-1",
+            "SMTP_USER_NAME": "smtp-user",
+            "SMTP_PASSWORD": "smtp-password",
+            "KEYCLOAK_RECAPTCHA_SITE_KEY": "site-key",
+            "KEYCLOAK_RECAPTCHA_SECRET_KEY": "secret-key",
             "STEP_CA_URL": "https://ca.example.com",
             "STEP_CA_FINGERPRINT": "fingerprint",
             "JWK_KID": "kid",
@@ -553,6 +558,29 @@ class CertificateIssuerTests(unittest.TestCase):
                 "name": "ztnaas-issuer",
             },
         )
+
+
+class ClusterIssuerTests(unittest.TestCase):
+    @patch.object(INSTALL_INFRA_APPS, "apply_yaml")
+    def test_uses_support_email_for_acme_registration(self, apply_yaml) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            rendered_directory = Path(temporary_directory)
+            with (
+                patch.object(INSTALL_INFRA_APPS, "RENDERED_DIR", rendered_directory),
+                patch.dict(
+                    INSTALL_INFRA_APPS.os.environ,
+                    {
+                        "STAGE": "production",
+                        "STEP_CA_URL": "https://ca.example.com",
+                        "SUPPORT_EMAIL": "ops@example.net",
+                    },
+                    clear=True,
+                ),
+            ):
+                INSTALL_INFRA_APPS.render_issuer({})
+
+        issuer = yaml.safe_load(apply_yaml.call_args.args[0])
+        self.assertEqual(issuer["spec"]["acme"]["email"], "ops@example.net")
 
 
 class FetchKubeconfigTests(unittest.TestCase):

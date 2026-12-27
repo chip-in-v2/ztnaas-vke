@@ -409,6 +409,8 @@ def invite_user(
     KeycloakClient(settings).create_user(
         tenant_name,
         payload.email,
+        payload.first_name,
+        payload.last_name,
         payload.role,
         payload.redirect_uri,
     )

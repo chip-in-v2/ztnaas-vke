@@ -174,7 +174,10 @@ class KeycloakClient:
             timeout=20,
         )
         if response.status_code >= 400:
-            raise UpstreamError(f"Keycloak returned {response.status_code}: {response.text}")
+            raise UpstreamError(
+                f"Keycloak returned {response.status_code}: {response.text}",
+                response.status_code,
+            )
         return response.json() if response.content else None
 
     def create_realm(self, name: str, title: str) -> None:
@@ -182,10 +185,19 @@ class KeycloakClient:
             "realm": name,
             "displayName": title,
             "enabled": True,
-            "registrationAllowed": True,
+            "registrationAllowed": False,
             "verifyEmail": True,
-            "resetPasswordAllowed": True,
+            "loginWithEmailAllowed": True,
+            "registrationEmailAsUsername": True,
+            "duplicateEmailsAllowed": False,
+            "resetPasswordAllowed": False,
             "rememberMe": True,
+            "internationalizationEnabled": True,
+            "supportedLocales": ["ja"],
+            "defaultLocale": "ja",
+            "loginTheme": "ztnaas",
+            "smtpServer": self.smtp_server(),
+            **self.passwordless_policy(),
             "roles": {"realm": [
                 {"name": "TenantOwner"},
                 {"name": "TenantManager"},
@@ -193,13 +205,28 @@ class KeycloakClient:
             ]},
             "clients": [self.manager_client_representation()],
         })
+        self.ensure_passwordless_browser_flow(name)
+        representation = self.request("GET", f"/realms/{quote(name, safe='')}")
+        representation["browserFlow"] = "ZTNaaS browser passwordless"
+        self.request("PUT", f"/realms/{quote(name, safe='')}", representation)
+        self.ensure_passwordless_required_action(name)
 
     def ensure_manager_client(self, realm: str) -> None:
+        if realm == "master":
+            self.ensure_role(realm, "TenantOwner")
+            self.ensure_default_role(realm, "TenantOwner")
+            self.ensure_registration_flow(realm)
+            self.ensure_passwordless_browser_flow(realm)
         realm_representation = self.request(
             "GET", f"/realms/{quote(realm, safe='')}"
         )
-        if realm == "master" and not realm_representation.get("registrationAllowed"):
-            realm_representation["registrationAllowed"] = True
+        desired_realm = self.realm_settings(realm)
+        changed = False
+        for field, value in desired_realm.items():
+            if realm_representation.get(field) != value:
+                realm_representation[field] = value
+                changed = True
+        if changed:
             self.request(
                 "PUT",
                 f"/realms/{quote(realm, safe='')}",
@@ -238,6 +265,213 @@ class KeycloakClient:
                     f"/realms/{quote(realm, safe='')}/clients/{client['id']}",
                     client,
                 )
+        self.ensure_passwordless_required_action(realm)
+
+    def realm_settings(self, realm: str) -> dict[str, Any]:
+        settings: dict[str, Any] = {
+            "enabled": True,
+            "registrationAllowed": realm == "master",
+            "verifyEmail": True,
+            "loginWithEmailAllowed": True,
+            "registrationEmailAsUsername": True,
+            "duplicateEmailsAllowed": False,
+            "resetPasswordAllowed": False,
+            "rememberMe": True,
+            "internationalizationEnabled": True,
+            "supportedLocales": ["ja"],
+            "defaultLocale": "ja",
+            "loginTheme": "ztnaas",
+            "smtpServer": self.smtp_server(),
+            **self.passwordless_policy(),
+        }
+        if realm == "master":
+            settings.update({
+                "browserFlow": "ZTNaaS browser passwordless",
+                "registrationFlow": "ZTNaaS tenant owner registration",
+                "recaptchaSiteKey": self.settings.recaptcha_site_key,
+                "recaptchaSecret": self.settings.recaptcha_secret_key,
+            })
+        return settings
+
+    def smtp_server(self) -> dict[str, Any]:
+        sender = f"support@{self.settings.zone}"
+        return {
+            "host": f"email-smtp.{self.settings.aws_region}.amazonaws.com",
+            "port": "587",
+            "from": sender,
+            "fromDisplayName": "ZTNaaS",
+            "replyTo": sender,
+            "replyToDisplayName": "ZTNaaS Support",
+            "envelopeFrom": sender,
+            "starttls": "true",
+            "auth": "true",
+            "user": self.settings.smtp_user_name,
+            "password": self.settings.smtp_password,
+        }
+
+    def passwordless_policy(self) -> dict[str, str]:
+        return {
+            "webAuthnPolicyPasswordlessRpEntityName": "ZTNaaS",
+            "webAuthnPolicyPasswordlessRpId": (
+                f"spn-manager.master-on.{self.settings.zone}"
+            ),
+            "webAuthnPolicyPasswordlessRequireResidentKey": "Yes",
+            "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
+            "webAuthnPolicyPasswordlessAttestationConveyancePreference": "none",
+        }
+
+    def ensure_role(self, realm: str, name: str) -> None:
+        realm_path = quote(realm, safe="")
+        try:
+            self.request("GET", f"/realms/{realm_path}/roles/{quote(name, safe='')}")
+        except UpstreamError as error:
+            if error.status_code != 404:
+                raise
+            self.request("POST", f"/realms/{realm_path}/roles", {"name": name})
+
+    def ensure_default_role(self, realm: str, role: str) -> None:
+        realm_path = quote(realm, safe="")
+        default_role = f"default-roles-{realm}"
+        role_payload = self.request(
+            "GET", f"/realms/{realm_path}/roles/{quote(role, safe='')}"
+        )
+        composites = self.request(
+            "GET",
+            f"/realms/{realm_path}/roles/{quote(default_role, safe='')}/composites",
+        ) or []
+        if not any(item.get("name") == role for item in composites):
+            self.request(
+                "POST",
+                f"/realms/{realm_path}/roles/{quote(default_role, safe='')}/composites",
+                [role_payload],
+            )
+
+    def ensure_passwordless_required_action(self, realm: str) -> None:
+        self.request(
+            "PUT",
+            f"/realms/{quote(realm, safe='')}/authentication/required-actions/"
+            "webauthn-register-passwordless",
+            {
+                "alias": "webauthn-register-passwordless",
+                "name": "WebAuthn Register Passwordless",
+                "providerId": "webauthn-register-passwordless",
+                "enabled": True,
+                "defaultAction": True,
+                "priority": 60,
+                "config": {},
+            },
+        )
+
+    def ensure_passwordless_browser_flow(self, realm: str) -> None:
+        alias = "ZTNaaS browser passwordless"
+        realm_path = quote(realm, safe="")
+        flow_path = quote(alias, safe="")
+        flows = self.request("GET", f"/realms/{realm_path}/authentication/flows") or []
+        if not any(flow.get("alias") == alias for flow in flows):
+            self.request(
+                "POST",
+                f"/realms/{realm_path}/authentication/flows/browser/copy",
+                {"newName": alias},
+            )
+        executions = self.request(
+            "GET",
+            f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
+        ) or []
+        authenticator = next(
+            (
+                execution
+                for execution in executions
+                if execution.get("providerId") == "webauthn-authenticator-passwordless"
+            ),
+            None,
+        )
+        if authenticator is None:
+            self.request(
+                "POST",
+                f"/realms/{realm_path}/authentication/flows/{flow_path}"
+                "/executions/execution",
+                {"provider": "webauthn-authenticator-passwordless"},
+            )
+            executions = self.request(
+                "GET",
+                f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
+            ) or []
+            authenticator = next(
+                (
+                    execution
+                    for execution in executions
+                    if execution.get("providerId")
+                    == "webauthn-authenticator-passwordless"
+                ),
+                None,
+            )
+        if authenticator is None:
+            raise UpstreamError(
+                "Keycloak did not expose the passwordless WebAuthn authenticator"
+            )
+        if authenticator.get("requirement") != "ALTERNATIVE":
+            self.request(
+                "PUT",
+                f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
+                {**authenticator, "requirement": "ALTERNATIVE"},
+            )
+
+    def ensure_registration_flow(self, realm: str) -> None:
+        alias = "ZTNaaS tenant owner registration"
+        realm_path = quote(realm, safe="")
+        flow_path = quote(alias, safe="")
+        flows = self.request("GET", f"/realms/{realm_path}/authentication/flows") or []
+        if not any(flow.get("alias") == alias for flow in flows):
+            self.request(
+                "POST",
+                f"/realms/{realm_path}/authentication/flows/registration/copy",
+                {"newName": alias},
+            )
+        executions = self.request(
+            "GET",
+            f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
+        ) or []
+        recaptcha = None
+        for execution in executions:
+            provider = execution.get("providerId") or execution.get("displayName")
+            if provider == "registration-password-action":
+                self.request(
+                    "DELETE",
+                    f"/realms/{realm_path}/authentication/executions/"
+                    f"{execution['id']}",
+                )
+            elif provider == "registration-recaptcha-action":
+                recaptcha = execution
+        if recaptcha is None:
+            self.request(
+                "POST",
+                f"/realms/{realm_path}/authentication/flows/{flow_path}"
+                "/executions/execution",
+                {"provider": "registration-recaptcha-action"},
+            )
+            executions = self.request(
+                "GET",
+                f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
+            ) or []
+            recaptcha = next(
+                (
+                    execution
+                    for execution in executions
+                    if execution.get("providerId")
+                    == "registration-recaptcha-action"
+                ),
+                None,
+            )
+        if recaptcha is None:
+            raise UpstreamError(
+                "Keycloak registration flow does not contain the reCAPTCHA execution"
+            )
+        if recaptcha.get("requirement") != "REQUIRED":
+            self.request(
+                "PUT",
+                f"/realms/{realm_path}/authentication/flows/{flow_path}/executions",
+                {**recaptcha, "requirement": "REQUIRED"},
+            )
 
     def manager_client_representation(self) -> dict[str, Any]:
         redirect_uri = f"{self.settings.public_url}/callback"
@@ -277,16 +511,26 @@ class KeycloakClient:
     def list_users(self, realm: str) -> list[dict[str, Any]]:
         return self.request("GET", f"/realms/{quote(realm, safe='')}/users") or []
 
-    def create_user(self, realm: str, email: str, role: str, redirect_uri: str) -> None:
+    def create_user(
+        self,
+        realm: str,
+        email: str,
+        first_name: str,
+        last_name: str,
+        role: str,
+        redirect_uri: str,
+    ) -> None:
         realm_path = quote(realm, safe="")
         response = httpx.post(
             f"{self.base_url}/admin/realms/{realm_path}/users",
             json={
                 "username": email,
                 "email": email,
+                "firstName": first_name,
+                "lastName": last_name,
                 "enabled": True,
                 "emailVerified": False,
-                "requiredActions": ["VERIFY_EMAIL", "UPDATE_PASSWORD", "webauthn-register-passwordless"],
+                "requiredActions": ["VERIFY_EMAIL", "webauthn-register-passwordless"],
             },
             headers={"Authorization": f"Bearer {self.admin_token()}"},
             timeout=20,
@@ -305,8 +549,9 @@ class KeycloakClient:
         self.request(
             "PUT",
             f"/realms/{realm_path}/users/{user_id}/execute-actions-email"
-            f"?redirect_uri={quote(redirect_uri, safe='')}",
-            ["VERIFY_EMAIL", "UPDATE_PASSWORD", "webauthn-register-passwordless"],
+            f"?redirect_uri={quote(redirect_uri, safe='')}"
+            f"&client_id={quote(self.settings.oidc_audience, safe='')}",
+            ["VERIFY_EMAIL", "webauthn-register-passwordless"],
         )
 
     def update_user(self, realm: str, user_id: str, enabled: bool) -> None:

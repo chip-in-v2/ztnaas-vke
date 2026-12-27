@@ -439,6 +439,15 @@ def configure_manager_secrets(environment: dict[str, str]) -> None:
             "step-ca-url": require_environment("STEP_CA_URL"),
             "step-ca-fingerprint": require_environment("STEP_CA_FINGERPRINT"),
             "jwk-kid": require_environment("JWK_KID"),
+            "aws-region": require_environment("AWS_REGION"),
+            "smtp-user-name": require_environment("SMTP_USER_NAME"),
+            "smtp-password": require_environment("SMTP_PASSWORD"),
+            "recaptcha-site-key": require_environment(
+                "KEYCLOAK_RECAPTCHA_SITE_KEY"
+            ),
+            "recaptcha-secret-key": require_environment(
+                "KEYCLOAK_RECAPTCHA_SECRET_KEY"
+            ),
         },
         environment,
     )
@@ -876,7 +885,7 @@ def render_issuer(environment: dict[str, str]) -> Path:
     document = template_environment.get_template("cluster-issuer.yaml.j2").render(
         stage=stage,
         step_ca_url=require_environment("STEP_CA_URL"),
-        acme_email=os.environ.get("ACME_EMAIL", "admin@chip-in.net"),
+        support_email=require_environment("SUPPORT_EMAIL"),
     )
     RENDERED_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     output = RENDERED_DIR / "cluster-issuer.yaml"
